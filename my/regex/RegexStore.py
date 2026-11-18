@@ -19,7 +19,6 @@ import regex as re
 from ..infra.constants import REGEX_TIMEOUT
 from ..utils import ut
 from ..types import Buffer
-from ..typing import typist
 from .meta import ParseData, Atom, GroupAtom, Regex, Tree, GroupKind, META_RGXS
 from .MatchData import MatchData
 
@@ -471,11 +470,11 @@ class RegexStore(pyd.BaseModel):
             - suffix: An expression that comes after the group's content
         """
         if (n := len(data)) == 2:
-            assert typist.check(data, tuple[str, list]), f'Invalid group spec: {data}'
+            assert ut.typist().check(data, tuple[str, list]), f'Invalid group spec: {data}'
             mark, children = data
             return mark, children, '', ''
         elif n == 4:
-            assert typist.check(data, tuple[str, str, list, str]), (
+            assert ut.typist().check(data, tuple[str, str, list, str]), (
                 f'Invalid group spec (w/ prefix & suffix): {data}'
             )
 

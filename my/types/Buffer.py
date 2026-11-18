@@ -2,9 +2,11 @@
 ### HEAD ###
 ############
 ### STANDARD
-from typing import Literal, ClassVar, Annotated, Self
+from typing import TYPE_CHECKING, Any, Literal, ClassVar, Annotated, Self
 from collections.abc import Iterator, Iterable, Callable, Sequence
 from collections import deque
+from bisect import bisect_left, bisect_right
+from operator import itemgetter
 import itertools as it
 import more_itertools as mi
 import textwrap
@@ -13,25 +15,31 @@ import textwrap
 import pydantic as pyd
 import regex as re
 from regex import Match, Pattern
-import numpy as np
-import numpy.typing as npt
 
 ### INTERNAL
 from ..infra.constants import REGEX_TIMEOUT
 from ..utils import ut
 from .Span import Span
 
+if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
+
 ############
 ### DATA ###
 ############
 Pair = tuple[Span, Span]
 
-# Shape: (n, 2) where n is number of spans
-SpanArray = npt.NDArray[np.int_]
+#: The fence table: `(start, end)` pairs sorted by position and disjoint, as `finditer` yields them.
+#: Plain tuples, because the table is read on every regex match and numpy costs ~25 ms to import.
+FenceTable = list[tuple[int, int]]
+
+_START, _END = itemgetter(0), itemgetter(1)
 
 
-def _no_spans() -> SpanArray:
-    return np.empty((0, 2), dtype=int)
+def _as_pairs(spans: Iterable[Sequence[Any]]) -> FenceTable:
+    """Coerce spans (pairs, or an `(n, 2)` numpy array) into a fence table of int tuples."""
+    return [(int(start), int(end)) for start, end in spans]
 
 
 NO_ESC = r'(?<!(?:^|[^\\])\\)'
@@ -55,10 +63,11 @@ class Buffer(pyd.BaseModel):
     would otherwise require multiple passes or awkward index tracking.
 
     Buffers also implement **"fencing"** to exclude certain regions from regex matching. Fences are
-    defined by patterns (like code blocks in markdown) and stored as numpy arrays of span pairs for
-    efficient lookup. When text is modified, the fence positions intersecting and/or following the
-    changed span are efficiently updated, allowing for worry-free use by the caller. The typical
-    usecase is for fenced code blocks in markdown or wikitext, which is where they get their name.
+    defined by patterns (like code blocks in markdown) and stored as a sorted list of span pairs
+    that is searched by bisection. When text is modified, the fence positions intersecting and/or
+    following the changed span are efficiently updated, allowing for worry-free use by the caller.
+    The typical usecase is for fenced code blocks in markdown or wikitext, which is where they get
+    their name.
 
     Finally, the class provides **pair-matching functionality** for finding balanced pairs of
     delimiters as simple as parens or as complex as HTML tags, handling nesting and self-closing
@@ -117,9 +126,12 @@ class Buffer(pyd.BaseModel):
     #: Optional identifier for use by the caller.
     uid: str = ''
 
-    #: Spans within the text that are skipped during iteration.
-    #: Can be useful to access, but direct modification during iteration is heavily discouraged.
-    fences: Annotated[SpanArray, ut.pyd_schemify(np.ndarray)] = pyd.Field(default_factory=_no_spans)
+    #: Spans within the text that are skipped during iteration, as sorted, disjoint `(start, end)`
+    #: pairs. Read them through `fence_spans` (or the `fences` array); the constructor still takes
+    #: them as `fences=`, and `update_fences()` replaces the list rather than editing it in place.
+    fence_table: Annotated[FenceTable, pyd.BeforeValidator(_as_pairs)] = pyd.Field(
+        default_factory=list, validation_alias='fences'
+    )
 
     #: The regex patterns used to define fences in this buffer.
     #: Also accepts the names of some default patterns -- see `new()` for details.
@@ -148,8 +160,8 @@ class Buffer(pyd.BaseModel):
                     ]
                 )
             )
-            if self.fences.size == 0:
-                self.fences = self._build_fences()
+            if not self.fence_table:
+                self.fence_table = self._build_fences()
         return self
 
     @pyd.model_serializer
@@ -215,7 +227,7 @@ class Buffer(pyd.BaseModel):
         copy = self.__class__(
             text=[self.text[0]],
             fence_rgxs=self.fence_rgxs,
-            fences=np.copy(self.fences),
+            fences=self.fence_table,
             uid=self.uid,
         )
         copy._version = self._version
@@ -361,80 +373,82 @@ class Buffer(pyd.BaseModel):
         if self.fence_rgx is None:
             return False
         elif isinstance(x, int):
-            return bool(((self.fences[:, 0] <= x) & (self.fences[:, 1] > x)).any())
+            # The last fence starting at or before `x` is the only one that can contain it.
+            table = self.fence_table
+            last = bisect_left(table, (x + 1,))
+            return last > 0 and table[last - 1][1] > x
         else:
             return any(map(self._is_fenced, (x[0], x[1] - 1)))
 
-    def _build_fences(self, text: str | None = None, offset: int = 0) -> SpanArray:
+    def _build_fences(self, text: str | None = None, offset: int = 0) -> FenceTable:
         """Build the fence spans for the given text, or the buffer's text if none is given.
 
         Args:
             text: The text to search for fences. If None, uses the buffer's text.
             offset: An offset to add to all found spans.
         Returns:
-            An array of fence spans with shape (n, 2).
+            The fence spans, sorted, as `(start, end)` pairs.
         """
         if self.fence_rgx is None:
-            return _no_spans()
+            return []
 
         if text is None:
             text = self.text[0]
         if len(text) < 3:
-            return _no_spans()
+            return []
 
-        spans = np.array([match.span() for match in self.fence_rgx.finditer(text)], dtype=int)
-        return (spans + offset) if spans.size > 0 else _no_spans()
+        spans = [match.span() for match in self.fence_rgx.finditer(text)]
+        return [(s0 + offset, s1 + offset) for s0, s1 in spans] if offset else spans
 
     @staticmethod
     def _split_spans(
-        source: SpanArray | list[Span],
-        ref_span: Span,
+        source: FenceTable,
+        ref_span: tuple[int, int],
         delta: int,
-    ) -> tuple[SpanArray, SpanArray]:
+    ) -> tuple[FenceTable, FenceTable]:
         """Updates a list of spans in reaction to a change in another span's length.
 
         Split spans into those that come before the "reference" span and those after, so that a
-        positional shift can be applied to the indicies in the latter array.
+        positional shift can be applied to the indicies in the latter list. Spans that overlap the
+        reference span belong to neither. The source must be sorted and disjoint, which is what
+        lets two bisections replace a scan.
 
         Args:
-            source: Array of spans with shape `(n, 2)`.
+            source: Spans as `(start, end)` pairs, sorted by position.
             ref_span: The span of text that changed in length.
             delta: The amount the identified text changed in length.
         Returns:
-            Tuple of numpy arrays of the form `(pre_spans, post_spans)`
+            Tuple of the form `(pre_spans, post_spans)`, where the latter are already shifted.
         """
-        if not isinstance(source, np.ndarray):
-            source = np.array(source)
-        assert not isinstance(source, list)
-
-        return (
-            source[source[:, 1] <= ref_span[0]],
-            source[source[:, 0] >= ref_span[1]] + delta,
-        )
+        n_pre = bisect_right(source, ref_span[0], key=_END)
+        post = source[max(n_pre, bisect_left(source, ref_span[1], key=_START)) :]
+        if delta:
+            post = [(s0 + delta, s1 + delta) for s0, s1 in post]
+        return source[:n_pre], post
 
     @staticmethod
-    def _shift_spans(spans: SpanArray | list[Span], delta: int, pos: int = 0) -> None:
+    def _shift_spans(spans: 'list[Span] | npt.NDArray[np.int_]', delta: int, pos: int = 0) -> None:
         """Shift spans by a given delta, starting from a given position.
 
         Args:
-            spans: Array of spans with shape (n, 2)
+            spans: A list of `Span`s, or a numpy array of spans with shape `(n, 2)`.
             delta: Amount to shift spans
             pos: Position to start shifting from
         """
-        if isinstance(spans, np.ndarray):
-            assert not isinstance(spans, list)
+        if isinstance(spans, list):
+            for i, (s0, s1) in enumerate(spans):
+                if s0 >= pos:
+                    spans[i] += delta
+                elif s1 > pos:
+                    spans[i] = spans[i] + (0, delta)
+        else:
+            # An array's operators are all this needs, so numpy is never imported here.
             fulls = spans[:, 0] >= pos
             partials = ~fulls & (spans[:, 1] > pos)
             if fulls.any():
                 spans[fulls] += delta
             if partials.any():
                 spans[partials, 1] += delta
-        else:
-            for i, (s0, s1) in enumerate(spans):
-                if s0 >= pos:
-                    spans[i] += delta
-                elif s1 > pos:
-                    spans[i] = spans[i] + (0, delta)
 
     _PairAction = Literal['break', 'continue', 'yield', 'fall']
 
@@ -523,8 +537,9 @@ class Buffer(pyd.BaseModel):
         if self.fence_rgx is None:
             return
 
-        pre, post = self._split_spans(self.fences, Span._fast(start, start + len_old), delta)
-        n, n_pre, n_post = self.fences.shape[0], pre.shape[0], post.shape[0]
+        table = self.fence_table
+        pre, post = self._split_spans(table, (start, start + len_old), delta)
+        n, n_pre, n_post = len(table), len(pre), len(post)
         if diff == 0:
             # I. Handle fences in new text, or that appeared b/c of old text
             b0 = pre[-1][1] if n_pre else 0
@@ -532,9 +547,11 @@ class Buffer(pyd.BaseModel):
             new = self._build_fences(self[b0:b1], b0)
         else:
             # II. Simply shift any existing fences in this region by the given static `diff`
-            new = self.fences[n_pre : n - n_post] + diff
+            new = [(s0 + diff, s1 + diff) for s0, s1 in table[n_pre : n - n_post]]
 
-        self.fences = np.concatenate((pre, new, post))
+        pre += new
+        pre += post
+        self.fence_table = pre
 
     def raw_pair_iterator(
         self,
@@ -603,13 +620,30 @@ class Buffer(pyd.BaseModel):
 
         To see if fences are *configured*, use `bool(buffer.fence_rgx)` instead.
         """
-        return self.fences.size > 0
+        return bool(self.fence_table)
 
     @property
     def fence_spans(self) -> Iterator[Span]:
         """An iterator over the current fence spans."""
-        for s0, s1 in self.fences:
-            yield Span._fast(int(s0), int(s1))
+        for s0, s1 in self.fence_table:
+            yield Span._fast(s0, s1)
+
+    @property
+    def fences(self) -> 'npt.NDArray[np.int_]':
+        """The current fence spans as a new integer array of shape `(n, 2)`.
+
+        This is the numpy view of `fence_spans`, kept for callers that read the table as an array.
+        numpy is imported here, on first use, so a buffer that never asks for the array never pays
+        for it. The array is a snapshot: change the fences through the buffer's methods, or assign
+        a new array of sorted, disjoint spans to this attribute.
+        """
+        import numpy as np
+
+        return np.array(self.fence_table, dtype=int).reshape(-1, 2)
+
+    @fences.setter
+    def fences(self, spans: Iterable[Sequence[Any]]) -> None:
+        self.fence_table = _as_pairs(spans)
 
     def __repr__(self) -> str:
         contents = []
@@ -755,13 +789,13 @@ class Buffer(pyd.BaseModel):
                 ['bb']
         """
         self._replace_span((0, len(self)), text)
-        self.fences = self._build_fences()
+        self.fence_table = self._build_fences()
         return self
 
     def clear(self) -> Self:
         """Convenience setter for clearing the entire content of the buffer at once."""
         self._replace_span((0, len(self)), '')
-        self.fences = _no_spans()
+        self.fence_table = []
         return self
 
     def strip(self, chars: str = '') -> Self:

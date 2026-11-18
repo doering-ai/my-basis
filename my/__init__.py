@@ -9,8 +9,11 @@ or update this structure (in order to prevent circular dependencies).
   - `utils` imports `infra`.
     - `caches` imports `utils`.
       - `typing` imports `infra`, `utils`, and `caches`.
-        - `types` imports `infra`, `utils`, and `typing`.
-          - `regex` imports `infra`, `utils`, `types`, and `typing`.
+        - `types` imports `infra` and `utils`, and `typing` at the first call that coerces
+          (`Span`, `Predicate`) rather than at import.
+          - `regex` imports `infra`, `utils`, and `types`, and `typing` at the first call that needs
+            it (`RegexStore`), so `from my.regex import RegexStore` leaves `typing` and `caches`
+            unloaded.
             - `apis` imports `infra`, `utils`, `types`, `regex`, and `typing`.
             - `files` imports `infra`, `utils`, `typing`, `types`, and `regex`.
 

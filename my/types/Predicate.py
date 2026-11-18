@@ -4,8 +4,8 @@
 ### STANDARD
 from __future__ import annotations
 from collections import Counter
-from typing import ClassVar, Any, Self, cast
-from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING, ClassVar, Any, Self, cast
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 import regex as re
 import itertools as it
@@ -18,10 +18,39 @@ import pydantic as pyd
 ### INTERNAL
 from ..infra.types import Vec, Map, Maps, Atom, Struct, MapT, VecT
 from ..utils import ut
-from ..typing import Typist, MyType, ty
 
-# Create a local typist with the most permissive possible configuration.
-typist = Typist(firsts=True, atomics=True, splits=True, wraps=True)
+if TYPE_CHECKING:
+    from ..typing import Typist, MyType
+
+
+class _Late:
+    """Stands in for a `Typist` until the first attribute read makes it real.
+
+    `my.typing` adds about 16 ms to an import of `ut`, and `Predicate` sits under `MatchData`, so an
+    eager import would put it on the path of everything in `my.regex`. Only the methods that coerce
+    arbitrary input need a `Typist`, so they pay for it on their first call.
+    """
+
+    def __init__(self, make: Callable[[], Typist]) -> None:
+        self._make = make
+        self._target: Typist | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._target is None:
+            self._target = self._make()
+        return getattr(self._target, name)
+
+
+def _permissive_typist() -> Typist:
+    """Create a typist with the most permissive possible configuration."""
+    from ..typing import Typist
+
+    return Typist(firsts=True, atomics=True, splits=True, wraps=True)
+
+
+#: The shared typist, and a local one that is as permissive as it gets, both loaded on first use.
+ty = cast('Typist', _Late(ut.typist))
+typist = cast('Typist', _Late(_permissive_typist))
 
 #: Scalar types produced only by the optional YAML-oriented decast pass. Pydantic dumps and
 #: ``repr()`` preserve the canonical string leaves of ``Predicate.data``.

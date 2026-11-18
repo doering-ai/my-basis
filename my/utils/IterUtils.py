@@ -21,7 +21,6 @@ from enum import Enum
 import functools as ft
 from datetime import time, datetime, UTC
 import itertools as it
-import asyncio as aio
 
 ### EXTERNAL
 # See the note in `my/infra/types.py`: PEP 696 defaults are 3.13 syntax, and `Pred`'s
@@ -547,6 +546,8 @@ class IterUtils(_UtilsBase):
         """
         preds = tuple(map(cls.normalize_predicate, args))
         if isinstance(data, AsyncIterator):
+            import asyncio as aio  # deferred: asyncio is ~8 ms, and iterators are rarely async
+
             return aio.run(cls._async_exhaust(data, *preds, default=default))
         elif isinstance(data, Iterator):
             matches = list(

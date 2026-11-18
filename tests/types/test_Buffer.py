@@ -293,6 +293,25 @@ class TestBuffer:
                 [Span(0, 3)],
                 [Span(7, 9), Span(10, 12)],
             ),
+            # A span straddling the reference belongs to neither side
+            (
+                [Span(0, 2), Span(3, 7), Span(9, 11)],
+                Span(5, 6),
+                2,
+                [Span(0, 2)],
+                [Span(11, 13)],
+            ),
+            # An empty span at the insertion point is counted once, before the edit
+            (
+                [Span(0, 3), Span(3, 3), Span(3, 5)],
+                Span(3, 3),
+                2,
+                [Span(0, 3), Span(3, 3)],
+                [Span(5, 7)],
+            ),
+            # No shift when the length is unchanged, and nothing to split when there are no spans
+            ([Span(0, 2), Span(4, 6)], Span(2, 3), 0, [Span(0, 2)], [Span(4, 6)]),
+            ([], Span(2, 3), 5, [], []),
         ],
     )
     def test_split_spans(
@@ -303,9 +322,9 @@ class TestBuffer:
         expected_pre: list[Span],
         expected_post: list[Span],
     ):
-        pre, post = cls._split_spans(list(map(Span, source)), Span(span), delta)
-        assert np.all(pre == np.array(expected_pre, dtype=int))
-        assert np.all(post == np.array(expected_post, dtype=int))
+        pre, post = cls._split_spans(list(map(tuple, source)), Span(span), delta)
+        assert pre == list(map(tuple, expected_pre))
+        assert post == list(map(tuple, expected_post))
 
     @pyt.mark.parametrize(
         'text, new, old, expected',
@@ -355,6 +374,133 @@ class TestBuffer:
         buf = DefBuf(text)
         buf.replace(old, new)
         assert list(it.starmap(buf.slice, buf.fences)) == [f'`{s}`' for s in expected]
+
+    @pyt.mark.parametrize(
+        'pos, expected',
+        [
+            # Before, at the start of, inside, and at the end of the first fence `(2, 6)`
+            (0, False),
+            (1, False),
+            (2, True),
+            (5, True),
+            (6, False),
+            # Between the fences, then the second fence `(8, 11)`
+            (7, False),
+            (8, True),
+            (10, True),
+            (11, False),
+            (99, False),
+        ],
+    )
+    def test_is_fenced__positions(self, pos: int, expected: bool):
+        buf = DefBuf('ab`cd`ef`g`h')
+        assert list(buf.fence_spans) == [Span(2, 6), Span(8, 11)]
+        assert buf._is_fenced(pos) is expected
+
+    @pyt.mark.parametrize(
+        'span, expected',
+        [
+            (Span(0, 2), False),
+            (Span(1, 3), True),
+            (Span(6, 8), False),
+            (Span(5, 7), True),
+            (Span(7, 9), True),
+            (Span(11, 12), False),
+        ],
+    )
+    def test_is_fenced__spans(self, span: Span, expected: bool):
+        """A span is fenced when either of its ends is."""
+        assert DefBuf('ab`cd`ef`g`h')._is_fenced(span) is expected
+
+    def test_is_fenced__unconfigured(self):
+        """Without a fence regex nothing is fenced, even where explicit spans were given."""
+        buf = cls(text=['0123456789'], fences=[(1, 4)])
+        assert buf.has_fences
+        assert not buf._is_fenced(2)
+
+    def test_fences__array_view(self):
+        buf = DefBuf('ab`cd`ef`g`h')
+        assert buf.fences.tolist() == [[2, 6], [8, 11]]
+        assert buf.fences.shape == (2, 2)
+        assert buf.fences.dtype.kind == 'i'
+
+        # The array is a snapshot: later edits shift the buffer's fences, not the array in hand.
+        snapshot = buf.fences
+        buf.replace((0, 0), 'xyz')
+        assert snapshot.tolist() == [[2, 6], [8, 11]]
+        assert buf.fences.tolist() == [[5, 9], [11, 14]]
+
+    def test_fences__empty_array_view(self):
+        buf = DefBuf('plain text')
+        assert buf.fences.shape == (0, 2)
+        assert not buf.has_fences
+
+    @pyt.mark.parametrize(
+        'spans',
+        [
+            pyt.param(np.array([[1, 4], [6, 8]]), id='array'),
+            pyt.param([[1, 4], [6, 8]], id='lists'),
+            pyt.param([(1, 4), (6, 8)], id='tuples'),
+            pyt.param([Span(1, 4), Span(6, 8)], id='spans'),
+        ],
+    )
+    def test_fences__accepts_any_pairs(self, spans: Any):
+        """Fences go in through the constructor or by assignment, and are stored as plain ints."""
+        built = cls(text=['0123456789'], fences=spans)
+        assigned = cls(text=['0123456789'])
+        assigned.fences = spans
+        for buf in (built, assigned):
+            assert buf.fence_table == [(1, 4), (6, 8)]
+            assert all(type(v) is int for pair in buf.fence_table for v in pair)
+            assert list(buf.fence_spans) == [Span(1, 4), Span(6, 8)]
+            assert buf.fences.tolist() == [[1, 4], [6, 8]]
+
+    def test_memcopy__fences_are_independent(self):
+        buf = DefBuf('a `b` c')
+        copy = buf.memcopy()
+        assert copy.fence_table == buf.fence_table
+        assert copy.fence_table is not buf.fence_table
+
+        copy.replace('a', 'longer')
+        assert buf.fence_table == [(2, 5)]
+        assert copy.fence_table == [(7, 10)]
+
+    def test_update_fences__leaves_earlier_readers_untouched(self):
+        """Edits replace the fence table, so a reference taken before one stays consistent."""
+        buf = DefBuf('a `b` c `d` e')
+        before = buf.fence_table
+        buf.replace('a', 'longer')
+        assert before == [(2, 5), (8, 11)]
+        assert buf.fence_table == [(7, 10), (13, 16)]
+
+    @pyt.mark.parametrize(
+        'text, old, new, diff, expected, fences',
+        [
+            # The whole text is replaced, and its one fence has only moved left
+            ('xx `a` yy', (0, 9), 'z `a` yy', -1, 'z `a` yy', [(2, 5)]),
+            # Both fences moved right by one
+            ('p `a` q `b` r', (0, 13), 'pp `a` q `b` r', 1, 'pp `a` q `b` r', [(3, 6), (9, 12)]),
+            # Only the first fence is inside the replaced span; the later one follows the length
+            ('a `b` c `d` e', (0, 6), 'XX `b` ', 1, 'XX `b` c `d` e', [(3, 6), (9, 12)]),
+            # A replaced string takes the same shortcut
+            ('a `b` c', 'a `b`', 'aaa `b`', 2, 'aaa `b` c', [(4, 7)]),
+        ],
+    )
+    def test_replace__diff_moves_fences_unrescanned(
+        self,
+        text: str,
+        old: tuple[int, int] | str,
+        new: str,
+        diff: int,
+        expected: str,
+        fences: list[tuple[int, int]],
+    ):
+        """A caller that knows its fences survived can skip the rescan by giving their shift."""
+        buf = DefBuf(text)
+        buf.replace(old, new, diff=diff)
+        assert str(buf) == expected
+        assert buf.fence_table == fences
+        assert buf.fence_table == buf._build_fences()
 
     @pyt.mark.parametrize(
         'text, chars, expected, fences',

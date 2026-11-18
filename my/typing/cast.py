@@ -34,7 +34,6 @@ from enum import Enum, Flag, auto
 from io import BytesIO
 from types import FunctionType
 import functools as ft
-import asyncio as aio
 import contextlib as ctx
 import itertools as it
 import logging
@@ -45,8 +44,6 @@ import pydantic as pyd
 from pydantic.fields import FieldInfo
 import more_itertools as mi
 import regex as re
-import dateutil.parser
-
 
 ### INTERNAL
 from ..infra.types import (
@@ -856,6 +853,8 @@ class Transform[T0, T1]:
         # III. Fall back to an external, flexible library. `parse` raises `ParserError` (a
         # `ValueError` subclass) on any string it can't read as a date -- that is a decline, not a
         # crash: fall through to `return None` so a non-date string moves to the next candidate.
+        import dateutil.parser  # deferred: only strings that no cheaper parser reads reach here
+
         d: datetime | None = None
         try:
             d = dateutil.parser.parse(data)
@@ -1418,6 +1417,8 @@ class Transform[T0, T1]:
                 async for item in data:
                     _ret.append(item)  # noqa: PERF401
                 return _ret
+
+            import asyncio as aio  # deferred: asyncio is ~8 ms and only async sources need it
 
             ret = aio.run(_coalesce())
         else:

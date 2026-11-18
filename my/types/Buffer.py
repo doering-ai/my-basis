@@ -38,8 +38,19 @@ _START, _END = itemgetter(0), itemgetter(1)
 
 
 def _as_pairs(spans: Iterable[Sequence[Any]]) -> FenceTable:
-    """Coerce spans (pairs, or an `(n, 2)` numpy array) into a fence table of int tuples."""
-    return [(int(start), int(end)) for start, end in spans]
+    """Coerce spans (pairs, or an `(n, 2)` numpy array) into a valid fence table of int tuples.
+
+    The table is bisected, so it must be sorted and disjoint. A table the buffer built already is,
+    and passes through unchanged. Spans a caller gives are sorted, and any that overlap are merged,
+    so a lookup still answers for the union of the spans that were given.
+    """
+    table: FenceTable = []
+    for start, end in sorted((int(start), int(end)) for start, end in spans):
+        if table and start < table[-1][1]:
+            table[-1] = (table[-1][0], max(table[-1][1], end))
+        else:
+            table.append((start, end))
+    return table
 
 
 NO_ESC = r'(?<!(?:^|[^\\])\\)'
@@ -128,7 +139,8 @@ class Buffer(pyd.BaseModel):
 
     #: Spans within the text that are skipped during iteration, as sorted, disjoint `(start, end)`
     #: pairs. Read them through `fence_spans` (or the `fences` array); the constructor still takes
-    #: them as `fences=`, and `update_fences()` replaces the list rather than editing it in place.
+    #: them as `fences=`, sorting and merging what it is given, and `update_fences()` replaces the
+    #: list rather than editing it in place.
     fence_table: Annotated[FenceTable, pyd.BeforeValidator(_as_pairs)] = pyd.Field(
         default_factory=list, validation_alias='fences'
     )

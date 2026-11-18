@@ -4,7 +4,6 @@
 ### STANDARD
 from typing import Any, Self, NamedTuple
 from pathlib import Path
-import asyncio as aio
 import subprocess as sbp
 
 ### EXTERNAL
@@ -335,6 +334,8 @@ class Command(pyd.BaseModel):
                 >>> asyncio.run(Command.new('echo', 'async!').execute_async())
                 Result(code=0, out='async!', err='')
         """
+        import asyncio as aio  # deferred: asyncio is ~8 ms and most commands run synchronously
+
         self.assemble()  # side effect only: prints the human-readable form when `verbose` is set
         argv = self._argv
 

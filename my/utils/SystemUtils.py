@@ -9,8 +9,6 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from shutil import get_terminal_size
 from typing import ClassVar
-from unittest.mock import MagicMock
-import asyncio as aio
 import functools as ft
 import contextlib as ctx
 import itertools as it
@@ -523,6 +521,8 @@ class SystemUtils(_UtilsBase):
                 False
         """
         if not SystemUtils.is_installed(*dependencies):
+            from unittest.mock import MagicMock  # deferred: it pulls in all of `unittest`
+
             sys.modules[target] = MagicMock()
             return False
         return True
@@ -1361,6 +1361,8 @@ class SystemUtils(_UtilsBase):
             >>> asyncio.run(ut.exa('echo', 'hi'))
             'hi'
         """
+        import asyncio as aio  # deferred: asyncio is ~8 ms and most callers never go async
+
         with ctx.suppress(Exception):
             proc = await aio.create_subprocess_shell(
                 shlex.join(SystemUtils._clean_shell_args(args, kwargs)),

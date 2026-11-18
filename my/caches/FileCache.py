@@ -11,7 +11,6 @@ import regex as re
 
 ### EXTERNAL
 import pydantic as pyd
-import srsly
 
 ### INTERNAL
 from ..utils import ut
@@ -167,12 +166,12 @@ class FileCache[T]:
     def _default_writer(self, path: Path, items: dict[str, T]) -> None:
         """Default writer using JSON format."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        srsly.write_json(path, items, indent=4)
+        ut._optional_import('srsly').write_json(path, items, indent=4)
 
     def _default_reader(self, path: Path) -> dict[str, T]:
         """Default reader using JSON format."""
         if path.exists():
-            ret = srsly.read_json(path)
+            ret = ut._optional_import('srsly').read_json(path)
             assert isinstance(ret, dict)
             return ret
         return {}

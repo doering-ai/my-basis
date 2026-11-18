@@ -48,6 +48,10 @@
 ```
 
 ```{eval-rst}
+.. autoproperty:: my.types.Buffer.Buffer.fences
+```
+
+```{eval-rst}
 .. automethod:: my.types.Buffer.Buffer.slice
 ```
 

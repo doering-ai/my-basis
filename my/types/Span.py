@@ -3,7 +3,7 @@
 ############
 ### STANDARD
 from __future__ import annotations
-from typing import ClassVar, Self, cast, overload
+from typing import TYPE_CHECKING, ClassVar, Self, cast, overload
 from collections.abc import Iterable
 
 ### EXTERNAL
@@ -14,7 +14,9 @@ import more_itertools as mi
 ### INTERNAL
 from ..infra.types import String, Scalar, Vec, Real
 from ..infra.constants import DELIM
-from ..typing import ty, MyType
+
+if TYPE_CHECKING:
+    from ..typing import MyType
 
 import inspect
 
@@ -95,7 +97,10 @@ class Span[T: Real](tuple[T, T]):
         elif arg1 is not empty:
             arg0 = (arg0, arg1)  # type: ignore
 
-        # Set default to integer spans
+        # Set default to integer spans. `my.typing` loads here, not at import: `Span._fast`, which
+        # every regex iterator uses, never needs it.
+        from ..typing import MyType
+
         _type: MyType[S] = MyType(tvar or int)  # type: ignore
         main = _type.main
         if main is None:
@@ -133,6 +138,8 @@ class Span[T: Real](tuple[T, T]):
         tvar: type[S],
     ) -> tuple[S, S]:
         """Coerce the raw constructor argument into a validated (start, end) tuple."""
+        from ..typing import ty
+
         zero = tvar()
         if data in {empty, None}:
             # I. Null-equivelant args result in a set of zeros, which are falsey

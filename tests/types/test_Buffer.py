@@ -455,6 +455,30 @@ class TestBuffer:
             assert list(buf.fence_spans) == [Span(1, 4), Span(6, 8)]
             assert buf.fences.tolist() == [[1, 4], [6, 8]]
 
+    @pyt.mark.parametrize(
+        'spans, expected',
+        [
+            pyt.param([(6, 8), (1, 4)], [(1, 4), (6, 8)], id='unsorted'),
+            pyt.param([(1, 5), (3, 7), (9, 10)], [(1, 7), (9, 10)], id='overlapping'),
+            pyt.param([(1, 9), (2, 3)], [(1, 9)], id='nested'),
+            pyt.param([(1, 3), (3, 5)], [(1, 3), (3, 5)], id='adjacent-stay-apart'),
+            pyt.param([(3, 3), (3, 5)], [(3, 3), (3, 5)], id='empty-before-span'),
+            pyt.param([], [], id='none'),
+        ],
+    )
+    def test_fences__explicit_spans_are_sorted_and_merged(
+        self, spans: list[tuple[int, int]], expected: list[tuple[int, int]]
+    ):
+        """Lookups bisect the table, so what a caller gives must still answer for its union."""
+        built = cls(text=['0123456789'], fence_rgxs=['bactic'], fences=spans)
+        assigned = DefBuf('0123456789')
+        assigned.fences = spans
+        for buf in (built, assigned):
+            assert buf.fence_table == expected
+            assert [buf._is_fenced(x) for x in range(10)] == [
+                any(a <= x < b for a, b in spans) for x in range(10)
+            ]
+
     def test_memcopy__fences_are_independent(self):
         buf = DefBuf('a `b` c')
         copy = buf.memcopy()

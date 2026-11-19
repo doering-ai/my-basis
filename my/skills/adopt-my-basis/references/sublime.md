@@ -10,7 +10,8 @@ Do not infer one from the other.
 ## Select the host deliberately
 
 Read Sublime's current **API Environments** and **Dev Builds** pages before changing `.python-version`.
-In the current development line, Build 4205 replaced the Python 3.8 host with Python 3.14. A `.python-version` marker of `3.14` selects that host.
+In the current development line, Build 4205 replaced the Python 3.8 host with Python 3.14.
+A `.python-version` marker of `3.14` selects that host.
 The compatibility marker `3.8` selects 3.8 on older builds and is remapped to 3.14 on new builds.
 An unknown marker is not a request for a nearby version.
 It may fall back to the legacy host.
@@ -28,8 +29,7 @@ with:
 3.14
 ```
 
-in `.python-version`.
-This means "source supports 3.13 and newer; the live development host under test is 3.14."
+in `.python-version`. This means "source supports 3.13 and newer; the live development host under test is 3.14."
 It does not claim Sublime embeds 3.13.
 
 ## Package-Control runtime dependency

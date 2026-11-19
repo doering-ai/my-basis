@@ -58,7 +58,8 @@ assert fs.home == Path.home()
 
 <blockquote class="artificial-prose">
 
-`GoogleSheet` is a singleton wrapper around Google Sheets API v4. Its methods are guarded by the optional `[google]` extra, which supplies the Google client libraries and pandas.
+`GoogleSheet` is a singleton wrapper around Google Sheets API v4.
+Its methods are guarded by the optional `[google]` extra, which supplies the Google client libraries and pandas.
 `connect()` takes a sheet ID, performs the OAuth browser flow when no cached token exists, and records the sheet name and worksheet order.
 `read()` and `batch_read()` return DataFrames; `write()` and `batch_write()` send DataFrames back through A1-style ranges.
 

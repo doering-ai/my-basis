@@ -5,8 +5,7 @@
 
 ## Problem
 
-`Typist`'s cast flags (`firsts` / `atomics` / `splits` / `wraps`, `Typist.py` "Cast configuration flags" block) are instance fields on the global singleton, and the transforms read them **live** mid-cast through `Transform.ty` (`cast.py:591, 610, 824, 889, 982`).
-Two consequences:
+`Typist`'s cast flags (`firsts` / `atomics` / `splits` / `wraps`, `Typist.py` "Cast configuration flags" block) are instance fields on the global singleton, and the transforms read them **live** mid-cast through `Transform.ty` (`cast.py:591, 610, 824, 889, 982`). Two consequences:
 
 1. **Action at a distance.** Any caller mutating `ty.splits = ...` changes every other
    caller's cast results process-wide. The suite already needs a save/restore fixture

@@ -6,9 +6,9 @@ Some of the additions -- say, better support for emojis and non-roman script -- 
 
 - Normally-standard regex features such as [unicode properties](#unicode) and [POSIX classes](#posix) greatly improve readability -- both for your colleagues and your agents!
 
-- Features like [subroutines](#subroutines), [repeated matches](#repeated-matches), and [fuzzy matching](#fuzzy-matching) make regex a feasible solution for whole new *classes* of problems.
+- Features like [subroutines](#subroutines), [repeated matches](#repeated-matches), and [fuzzy matching](#fuzzy-matching) make regex a feasible solution for whole new _classes_ of problems.
 
-- [Optimization syntax](#optimization) can improve your complex pattern's performance by *multiple orders of magnitude* with just a few characters.
+- [Optimization syntax](#optimization) can improve your complex pattern's performance by _multiple orders of magnitude_ with just a few characters.
 
 ...and on and on!
 
@@ -87,8 +87,8 @@ Changes the definition of a 'word boundary' (`\b`/`\B`) to that of a default Uni
 
 It also affects line separators (and, in turn, `(?s)` and `(?m)`):
 
-- *Without* this flag, the only line separator is `\n` (`\x0A`),
-- *With* this flag, `\x0D\x0A`, `\x0A`, `\x0B`, `\x0C` and `\x0D` are valid line separators, plus `\x85`, `\u2028` and `\u2029` when working with Unicode.
+- _Without_ this flag, the only line separator is `\n` (`\x0A`),
+- _With_ this flag, `\x0D\x0A`, `\x0A`, `\x0B`, `\x0C` and `\x0D` are valid line separators, plus `\x85`, `\u2028` and `\u2029` when working with Unicode.
 
 ### `1.2.` Global Flags
 
@@ -153,7 +153,7 @@ For example, the pattern `[[a-z]--[aeiou]]` is mangled and interpreted as:
 - Set containing letters "a", "e", "i", "o", "u"
 - Literal "\]"
 
-In version 1, the same pattern (`[[a-z]--[aeiou]]`) is a single set that uses a **set operator** to match all the lowercase letters from `a` to `z` *except* for the vowels (`a`, `e`, `i`, `o`, `u`).
+In version 1, the same pattern (`[[a-z]--[aeiou]]`) is a single set that uses a **set operator** to match all the lowercase letters from `a` to `z` _except_ for the vowels (`a`, `e`, `i`, `o`, `u`).
 
 ### `2.2.` Set operators
 
@@ -165,9 +165,9 @@ The operators, in order of increasing precedence, are:
 | Syntax | Name                 | Boolean | Example                                                        |
 | ------ | -------------------- | ------- | -------------------------------------------------------------- |
 | `\|\|`   | Union                | OR      | `[\w\|\|[:punct:]]` matches word and punctuation characters.     |
-| `~~`   | Symmetric Difference | XOR     | `[\w~~[:punct:]]` matches words or punctuation, but *not* `_`. |
-| `&&`   | Intersection         | AND     | `[\w&&[:punct:]]` matches *only* `_`.                          |
-| `--`   | Difference           | SUB     | `[\w--[:punct:]]` matches all word characters *except* `_`.    |
+| `~~`   | Symmetric Difference | XOR     | `[\w~~[:punct:]]` matches words or punctuation, but _not_ `_`. |
+| `&&`   | Intersection         | AND     | `[\w&&[:punct:]]` matches _only_ `_`.                          |
+| `--`   | Difference           | SUB     | `[\w--[:punct:]]` matches all word characters _except_ `_`.    |
 
 ```{note}
 Implicit union, ie, simple juxtaposition like in `[ab]`, has the highest precedence.
@@ -195,7 +195,8 @@ _([regular-expressions.info lesson](https://www.regular-expressions.info/bracket
 
 _([regular-expressions.info lesson](https://www.regular-expressions.info/subroutine.html))_
 
-All unnamed capturing groups (`(...)`) are assigned a group number, starting from 1. Groups with the same group name will have the same group number, and groups with a different group name will have a different group number.
+All unnamed capturing groups (`(...)`) are assigned a group number, starting from 1.
+Groups with the same group name will have the same group number, and groups with a different group name will have a different group number.
 
 The same name can be used by more than one group, with later captures 'overwriting' earlier captures.
 All the captures of the group will be available from the `captures` method of the match object.
@@ -207,8 +208,8 @@ Subroutines are useful for two things:
 1. ["Substitution"/"Backreferencing"](https://www.regular-expressions.info/backref.html) of their results: the exact text that the subroutine last matched will be sought out again.
    The quintessential usecase is matching quoted text: `(["\'])(\w+)(\1)`.
 
-2. ["Invocation"](https://www.regular-expressions.info/subroutine.html) of their pattern: the subroutine itself is *re-run* at the current location, entirely separate from any previous uses.
-   Like functions do for regular imperative programming languages, subroutines are *so* incredibly useful that it's impossible to pick any one quintessential usecase -- composition, recursion, and more are all possible.
+2. ["Invocation"](https://www.regular-expressions.info/subroutine.html) of their pattern: the subroutine itself is _re-run_ at the current location, entirely separate from any previous uses.
+   Like functions do for regular imperative programming languages, subroutines are _so_ incredibly useful that it's impossible to pick any one quintessential usecase -- composition, recursion, and more are all possible.
 
 Although the former is supported by `re`, the latter requires the full `regex` package.
 Many different syntaxes are used across different languages, so for convenience, here is a table clarifying exactly which syntaxes are supported by `regex` for each of these functions:
@@ -222,7 +223,7 @@ Many different syntaxes are used across different languages, so for convenience,
 | Named      | Substitution | `(?P=name)`, `\g<name>`              | `\k<name>`, `\k'name'`, `\k{name}`, `\g{name}`, `(?<name>)`, `(?'name')` |
 | Named      | Invocation   | `(?&name)`, `(?P>name)`, `(?P&name)` |                                                                          |
 
-When substituting, the result of the *most recent* invocation is used; sadly, [relative backreferences](https://www.regular-expressions.info/backrefrel.html) are not (yet?) supported.
+When substituting, the result of the _most recent_ invocation is used; sadly, [relative backreferences](https://www.regular-expressions.info/backrefrel.html) are not (yet?) supported.
 To get around this, wrap your subroutine with a new name (e.g. `(?P<important_quote>(?P>quote))`) for the calls whose results you want to substitute later on.
 
 Note that you can only invoke a group if there is only one unique group with that name -- else, an `"ambiguous group reference"` exception will be raised.
@@ -320,10 +321,10 @@ For example, `[A-Z]` will not match `Ö` as expected, but `[\p{Lu}]` and `[[:upp
 
 Four syntaxes are accepted:
 
-1. `\p{value}` matches characters *with* the given property.
-2. `\P{value}` matches characters *without* the given property.
-3. `\p{property=value}` matches characters whose property `property` *does* have value `value`.
-4. `\P{property=value}` matches characters whose property `property` *does not* have value `value`.
+1. `\p{value}` matches characters _with_ the given property.
+2. `\P{value}` matches characters _without_ the given property.
+3. `\p{property=value}` matches characters whose property `property` _does_ have value `value`.
+4. `\P{property=value}` matches characters whose property `property` _does not_ have value `value`.
 
 There are four types of Unicode properties, which are checked in order:
 

@@ -2,8 +2,10 @@
 ### HEAD ###
 ############
 ### STANDARD
-from typing import Any, Self, NamedTuple
+from typing import Any, Literal, Self, NamedTuple, overload
+from collections.abc import Mapping
 from pathlib import Path
+import functools as ft
 import subprocess as sbp
 
 ### EXTERNAL
@@ -82,6 +84,13 @@ class Command(pyd.BaseModel):
         code: int  #: The process's return code (0 on success).
         out: str  #: The captured, stripped stdout text.
         err: str  #: The captured, stripped stderr text.
+
+    class BytesResult(NamedTuple):
+        """Structured result of command execution that keeps the output as raw bytes."""
+
+        code: int  #: The process's return code (0 on success).
+        out: bytes  #: The captured stdout bytes, exactly as written.
+        err: bytes  #: The captured stderr bytes, exactly as written.
 
     command: str  #: Base command name.
     args: list[Any] = []  #: Positional arguments.
@@ -188,6 +197,15 @@ class Command(pyd.BaseModel):
             parts.extend(mi.flatten(sections))
         return parts
 
+    @staticmethod
+    def _stdin(data: str | bytes | None, binary: bool) -> str | bytes | None:
+        """Convert stdin data to the type that `subprocess.run()` takes for the capture mode."""
+        if isinstance(data, str) and binary:
+            return data.encode()
+        if isinstance(data, bytes) and not binary:
+            return data.decode()
+        return data
+
     # -------------------
     # `+` Primary Methods
     # -------------------
@@ -269,7 +287,45 @@ class Command(pyd.BaseModel):
                     ret.append(f'{key} {quoted}')
         return ret
 
-    def execute(self) -> Result:
+    @overload
+    def execute(
+        self,
+        *,
+        timeout: float | None = None,
+        check: bool = False,
+        env: Mapping[str, str] | None = None,
+        input: str | bytes | None = None,
+        binary: Literal[False] = False,
+    ) -> Result: ...
+    @overload
+    def execute(
+        self,
+        *,
+        timeout: float | None = None,
+        check: bool = False,
+        env: Mapping[str, str] | None = None,
+        input: str | bytes | None = None,
+        binary: Literal[True],
+    ) -> BytesResult: ...
+    @overload
+    def execute(
+        self,
+        *,
+        timeout: float | None = None,
+        check: bool = False,
+        env: Mapping[str, str] | None = None,
+        input: str | bytes | None = None,
+        binary: bool,
+    ) -> Result | BytesResult: ...
+    def execute(
+        self,
+        *,
+        timeout: float | None = None,
+        check: bool = False,
+        env: Mapping[str, str] | None = None,
+        input: str | bytes | None = None,  # noqa: A002 -- the name `subprocess.run()` gives it
+        binary: bool = False,
+    ) -> Result | BytesResult:
         """Execute a command synchronously via direct argv invocation (no shell).
 
         Note:
@@ -277,43 +333,68 @@ class Command(pyd.BaseModel):
             and are never re-parsed by a shell -- this is what prevents `$(...)`/backtick
             command-substitution injection from within an argument's contents.
 
+        Note:
+            The keyword options mirror `subprocess.run()`, and with a `pipe` they apply to each of
+            the two processes (`timeout` to each in turn, `input` to the first, `env` to both). The
+            returned code, as always, is the last process's, and `check` tests that code.
+
+        Args:
+            timeout: Seconds to let each process run. A process that is still running then is
+                killed, and `subprocess.TimeoutExpired` is raised. None (default) waits forever.
+            check: If True, raise `subprocess.CalledProcessError` for a non-zero return code
+                instead of returning it. Its `output` and `stderr` hold the captured text or bytes.
+            env: The complete environment of the process, as for `subprocess.run()`: it replaces
+                the inherited one, so pass `{**os.environ, 'KEY': 'value'}` to add to it. None
+                (default) inherits.
+            input: Text or bytes to write to the process's stdin; None (default) leaves stdin as
+                inherited. Text and bytes are converted (UTF-8) to match `binary`.
+            binary: If True, capture and return raw bytes, unstripped, in a `BytesResult`. If False
+                (default), decode and strip the output into a `Result`.
         Returns:
             (`return_code`, `stdout`, `stderr`).
+        Raises:
+            subprocess.TimeoutExpired: If `timeout` elapses.
+            subprocess.CalledProcessError: If `check` is True and the return code is not 0.
         Examples:
             Execute a command and capture its output::
 
                 >>> from my import Command
                 >>> Command.new('echo', 'hello').execute()
                 Result(code=0, out='hello', err='')
+
+            Feed stdin, and keep the output as raw bytes::
+
+                >>> import sys
+                >>> script = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read() * 2)'
+                >>> Command.new(sys.executable, '-c', script).execute(input=b'ab', binary=True)
+                BytesResult(code=0, out=b'abab', err=b'')
         """
         self.assemble()  # side effect only: prints the human-readable form when `verbose` is set
         argv = self._argv
+        stdin = self._stdin(input, binary)
+        none: Any = b'' if binary else ''  # the empty output of the capture mode
+        run: Any = ft.partial(
+            sbp.run, text=not binary, cwd=self.options.cwd, env=env, timeout=timeout
+        )
 
         if self.options.pipe:
-            first = sbp.run(argv, capture_output=True, text=True, cwd=self.options.cwd)
-            second = sbp.run(
-                self.options.pipe._argv,
-                input=first.stdout,
-                capture_output=True,
-                text=True,
-                cwd=self.options.cwd,
-            )
-            return Command.Result(
-                second.returncode or 0,
-                (second.stdout or '').strip(),
-                ((first.stderr or '') + (second.stderr or '')).strip(),
-            )
+            first = run(argv, input=stdin, capture_output=True)
+            second = run(self.options.pipe._argv, input=first.stdout, capture_output=True)
+            code, out = second.returncode or 0, second.stdout or none
+            err = (first.stderr or none) + (second.stderr or none)
         elif self.options.out:
             with Path(self.options.out).open('a') as fh:
-                ret = sbp.run(argv, stdout=fh, stderr=sbp.PIPE, text=True, cwd=self.options.cwd)
-            return Command.Result(ret.returncode or 0, '', (ret.stderr or '').strip())
+                ret = run(argv, input=stdin, stdout=fh, stderr=sbp.PIPE)
+            code, out, err = ret.returncode or 0, none, ret.stderr or none
         else:
-            ret = sbp.run(argv, capture_output=True, text=True, shell=False, cwd=self.options.cwd)
-            return Command.Result(
-                ret.returncode or 0,
-                (ret.stdout or '').strip(),
-                (ret.stderr or '').strip(),
-            )
+            ret = run(argv, input=stdin, capture_output=True)
+            code, out, err = ret.returncode or 0, ret.stdout or none, ret.stderr or none
+
+        if check and code != 0:
+            raise sbp.CalledProcessError(code, argv, output=out, stderr=err)
+        if binary:
+            return Command.BytesResult(code, out, err)
+        return Command.Result(code, out.strip(), err.strip())
 
     async def execute_async(self) -> Result:
         """Execute a command asynchronously via direct argv invocation (no shell).
@@ -386,24 +467,106 @@ class Command(pyd.BaseModel):
         """Execute the command asynchronously when the instance is called."""
         return await self.execute_async()
 
+    @overload
     @classmethod
-    def run(cls, command: str, *args: Any, **kwargs: Any) -> Result:
+    def run(
+        cls,
+        command: str,
+        *args: Any,
+        _timeout: float | None = None,
+        _check: bool = False,
+        _env: Mapping[str, str] | None = None,
+        _input: str | bytes | None = None,
+        _binary: Literal[False] = False,
+        **kwargs: Any,
+    ) -> Result: ...
+    @overload
+    @classmethod
+    def run(
+        cls,
+        command: str,
+        *args: Any,
+        _timeout: float | None = None,
+        _check: bool = False,
+        _env: Mapping[str, str] | None = None,
+        _input: str | bytes | None = None,
+        _binary: Literal[True],
+        **kwargs: Any,
+    ) -> BytesResult: ...
+    @overload
+    @classmethod
+    def run(
+        cls,
+        command: str,
+        *args: Any,
+        _timeout: float | None = None,
+        _check: bool = False,
+        _env: Mapping[str, str] | None = None,
+        _input: str | bytes | None = None,
+        _binary: bool,
+        **kwargs: Any,
+    ) -> Result | BytesResult: ...
+    @classmethod
+    def run(
+        cls,
+        command: str,
+        *args: Any,
+        _timeout: float | None = None,
+        _check: bool = False,
+        _env: Mapping[str, str] | None = None,
+        _input: str | bytes | None = None,
+        _binary: bool = False,
+        **kwargs: Any,
+    ) -> Result | BytesResult:
         """Convenience method to build & execute a command in one statement.
+
+        Note:
+            Every other keyword is a command flag, so the options for how to run it carry a
+            leading underscore (as with `exa()`'s `_cwd`) and never collide with a flag of the
+            same name: `Command.run('pytest', timeout=5)` still means `pytest --timeout 5`.
 
         Args:
             command: Base command to execute.
             *args: Positional arguments.
+            _timeout: Seconds to wait before killing the process and raising
+                `subprocess.TimeoutExpired`. See `execute()`.
+            _check: If True, raise `subprocess.CalledProcessError` for a non-zero return code.
+            _env: The process's complete environment (replacing the inherited one), or None to
+                inherit.
+            _input: Text or bytes for the process's stdin.
+            _binary: If True, return a `BytesResult` of raw bytes instead of a `Result` of
+                stripped text.
             **kwargs: Keyword arguments (converted to flags).
         Returns:
             (return_code, stdout, stderr).
+        Raises:
+            subprocess.TimeoutExpired: If `_timeout` elapses.
+            subprocess.CalledProcessError: If `_check` is True and the return code is not 0.
         Examples:
             Build and run in one call::
 
                 >>> from my import Command
                 >>> Command.run('echo', 'hello')
                 Result(code=0, out='hello', err='')
+
+            Stop a slow process, and fail on a non-zero exit::
+
+                >>> import subprocess, sys
+                >>> sleeper = ('import time', 'time.sleep(9)')
+                >>> try:
+                ...     Command.run(sys.executable, '-c', '; '.join(sleeper), _timeout=0.5)
+                ... except subprocess.TimeoutExpired:
+                ...     print('timed out')
+                timed out
+                >>> try:
+                ...     Command.run(sys.executable, '-c', 'raise SystemExit(3)', _check=True)
+                ... except subprocess.CalledProcessError as e:
+                ...     print(e.returncode)
+                3
         """
-        return cls.new(command, *args, **kwargs).execute()
+        return cls.new(command, *args, **kwargs).execute(
+            timeout=_timeout, check=_check, env=_env, input=_input, binary=_binary
+        )
 
     @classmethod
     async def run_async(cls, command: str, *args: Any, **kwargs: Any) -> Result:

@@ -17,6 +17,11 @@
    :members:
 ```
 
+```{eval-rst}
+.. autoclass:: my.types.Command.Command.BytesResult
+   :members:
+```
+
 ## `I` Initial Methods
 
 ```{eval-rst}

@@ -136,6 +136,10 @@
 ```
 
 ```{eval-rst}
+.. automethod:: my.utils.SystemUtils.SystemUtils.canonical_json
+```
+
+```{eval-rst}
 .. automethod:: my.utils.SystemUtils.SystemUtils.to_toml
 ```
 
@@ -145,6 +149,10 @@
 
 ```{eval-rst}
 .. automethod:: my.utils.SystemUtils.SystemUtils.serialize
+```
+
+```{eval-rst}
+.. automethod:: my.utils.SystemUtils.SystemUtils.sha256
 ```
 
 ## `V` Shell

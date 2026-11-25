@@ -21,6 +21,8 @@ import logging
 import regex as re
 
 # I/O
+import hashlib
+import json
 import pickle
 import tomllib
 
@@ -1246,6 +1248,73 @@ class SystemUtils(_UtilsBase):
         return text
 
     @classmethod
+    def canonical_json(
+        cls,
+        value: Any,
+        *,
+        ensure_ascii: bool = True,
+        indent: int | None = None,
+        newline: bool = False,
+    ) -> str:
+        r"""Serialize a JSON-native value to the one text a given value always has.
+
+        Keys are sorted at every depth, separators are compact (or, with `indent`, the standard
+        library's indented form), and `NaN` and infinities are refused, so equal values give equal
+        text and the text can be hashed, signed, or compared byte for byte. The standard library
+        writes it (unlike `to_json()`), which pins the bytes.
+
+        Note:
+            The value is not converted first. Anything `json.dumps()` cannot write (a `datetime`,
+            a pydantic model, a `set`) raises `TypeError`; call `serialize()` on it beforehand.
+            Keys that are not strings sort as `json.dumps()` sorts them, which raises `TypeError`
+            for a mix of types.
+
+        Args:
+            value: The JSON-native value (dicts, lists, strings, numbers, booleans, `None`).
+            ensure_ascii: If True (default), write non-ASCII characters as `\uXXXX` escapes, so
+                the text is pure ASCII. If False, write them as themselves.
+            indent: Spaces per level for a pretty-printed form; None (default) for the compact
+                one-line form.
+            newline: If True, end the text with one line feed.
+        Returns:
+            The canonical JSON text. Encode it with `utf-8` to hash or write it.
+        Raises:
+            ValueError: If the value holds `NaN` or an infinity.
+            TypeError: If the value holds something that is not JSON-native.
+        Examples:
+            Key order and spacing do not matter, and the text is compact::
+
+                >>> from my import ut
+                >>> ut.canonical_json({'b': [1, 2.5, None], 'a': True})
+                '{"a":true,"b":[1,2.5,null]}'
+                >>> ut.canonical_json({'a': 1, 'b': 2}) == ut.canonical_json({'b': 2, 'a': 1})
+                True
+
+            Choose how non-ASCII text is written, and whether to indent and end with a newline::
+
+                >>> print(ut.canonical_json({'name': 'é'}))
+                {"name":"\u00e9"}
+                >>> print(ut.canonical_json({'name': 'é'}, ensure_ascii=False))
+                {"name":"é"}
+                >>> print(ut.canonical_json({'a': [1]}, indent=2, newline=True), end='')
+                {
+                  "a": [
+                    1
+                  ]
+                }
+        """
+        separators = (',', ':') if indent is None else (',', ': ')
+        text = json.dumps(
+            value,
+            sort_keys=True,
+            separators=separators,
+            ensure_ascii=ensure_ascii,
+            allow_nan=False,
+            indent=indent,
+        )
+        return f'{text}\n' if newline else text
+
+    @classmethod
     def to_toml(cls, data: Atom | Struct, wrap: bool = False, **kwargs) -> str:
         """Serialize data to a TOML string. See `to_file()` for general details.
 
@@ -1363,6 +1432,40 @@ class SystemUtils(_UtilsBase):
                 '2026-01-01T00:00:00'
         """
         return cls.typist().serialize(data, full=full)
+
+    @classmethod
+    def sha256(cls, data: bytes | str | Path) -> str:
+        """Return the lowercase hex SHA-256 digest of bytes, text, or a file's contents.
+
+        Note:
+            Text is hashed as its UTF-8 bytes with no normalization or stripping. A `Path` is
+            read in chunks, so a large file is never held in memory whole; a `str` path is text,
+            so pass a `Path` to hash a file.
+
+        Args:
+            data: The bytes to hash; text, hashed as UTF-8; or the path of a file to read.
+        Returns:
+            The 64-character hex digest.
+        Raises:
+            OSError: If a `Path` cannot be opened for reading.
+            UnicodeEncodeError: If text holds a lone surrogate, which UTF-8 cannot encode.
+        Examples:
+            Hash text, bytes, or a file; text and its UTF-8 bytes agree::
+
+                >>> from my import ut
+                >>> ut.sha256('abc')
+                'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+                >>> ut.sha256(b'abc') == ut.sha256('abc')
+                True
+                >>> ut.sha256(b'')
+                'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+        """
+        if isinstance(data, Path):
+            with data.open('rb') as handle:
+                return hashlib.file_digest(handle, 'sha256').hexdigest()
+        if isinstance(data, str):
+            data = data.encode('utf-8')
+        return hashlib.sha256(data).hexdigest()
 
     # ---------
     # `4` SHELL

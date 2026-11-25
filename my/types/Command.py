@@ -336,13 +336,18 @@ class Command(pyd.BaseModel):
         Note:
             The keyword options mirror `subprocess.run()`, and with a `pipe` they apply to each of
             the two processes (`timeout` to each in turn, `input` to the first, `env` to both). The
-            returned code, as always, is the last process's, and `check` tests that code.
+            returned code, as always, is the last process's, as in a shell without `pipefail`, and
+            `check` tests that code. It raises for the last process and for no other, so a first
+            process that fails while the last succeeds returns code 0, with its stderr in `err`.
 
         Args:
             timeout: Seconds to let each process run. A process that is still running then is
                 killed, and `subprocess.TimeoutExpired` is raised. None (default) waits forever.
             check: If True, raise `subprocess.CalledProcessError` for a non-zero return code
-                instead of returning it. Its `output` and `stderr` hold the captured text or bytes.
+                instead of returning it. The error describes the one process that reported that
+                code (with a `pipe`, the piped-to command, never the first): its `cmd` is that
+                process's argv, and its `output` and `stderr` hold only its own captured text or
+                bytes, though a pipe's returned `err` still joins both processes' stderr.
             env: The complete environment of the process, as for `subprocess.run()`: it replaces
                 the inherited one, so pass `{**os.environ, 'KEY': 'value'}` to add to it. None
                 (default) inherits.
@@ -368,6 +373,17 @@ class Command(pyd.BaseModel):
                 >>> script = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read() * 2)'
                 >>> Command.new(sys.executable, '-c', script).execute(input=b'ab', binary=True)
                 BytesResult(code=0, out=b'abab', err=b'')
+
+            Check a pipe: the error names the process that reported the code::
+
+                >>> import subprocess
+                >>> fail = Command.new(sys.executable, '-c', 'raise SystemExit(4)')
+                >>> piped = Command.new(sys.executable, '-c', 'print(1)', options={'pipe': fail})
+                >>> try:
+                ...     piped.execute(check=True)
+                ... except subprocess.CalledProcessError as e:
+                ...     print(e.returncode, e.cmd[-1])
+                4 raise SystemExit(4)
         """
         self.assemble()  # side effect only: prints the human-readable form when `verbose` is set
         argv = self._argv
@@ -377,11 +393,13 @@ class Command(pyd.BaseModel):
             sbp.run, text=not binary, cwd=self.options.cwd, env=env, timeout=timeout
         )
 
+        # `ret` is the process whose code is reported -- a pipe's last, else the only one -- and
+        # `check` raises for that process alone, so a stage that did not set `code` is never named.
         if self.options.pipe:
             first = run(argv, input=stdin, capture_output=True)
-            second = run(self.options.pipe._argv, input=first.stdout, capture_output=True)
-            code, out = second.returncode or 0, second.stdout or none
-            err = (first.stderr or none) + (second.stderr or none)
+            ret = run(self.options.pipe._argv, input=first.stdout, capture_output=True)
+            code, out = ret.returncode or 0, ret.stdout or none
+            err = (first.stderr or none) + (ret.stderr or none)
         elif self.options.out:
             with Path(self.options.out).open('a') as fh:
                 ret = run(argv, input=stdin, stdout=fh, stderr=sbp.PIPE)
@@ -391,7 +409,7 @@ class Command(pyd.BaseModel):
             code, out, err = ret.returncode or 0, ret.stdout or none, ret.stderr or none
 
         if check and code != 0:
-            raise sbp.CalledProcessError(code, argv, output=out, stderr=err)
+            raise sbp.CalledProcessError(code, ret.args, output=out, stderr=ret.stderr or none)
         if binary:
             return Command.BytesResult(code, out, err)
         return Command.Result(code, out.strip(), err.strip())

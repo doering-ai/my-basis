@@ -3,7 +3,7 @@
 ############
 ### STANDARD
 from __future__ import annotations
-from typing import Any, overload, TypeVar, TYPE_CHECKING
+from typing import Any, Literal, overload, TypeVar, TYPE_CHECKING
 from collections.abc import Collection, Sequence, Iterable, Generator
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
@@ -62,6 +62,8 @@ Directory = pyd.DirectoryPath
 ClassType = TypeVar('ClassType')
 
 FileParam = str | bytes | Path | None
+#: The YAML specifications `SystemUtils.from_yaml()` can resolve plain scalars by.
+YamlVersion = Literal['1.1', '1.2']
 RawJsonData = str | int | float | bool | list | dict | None
 
 F = TypeVar('F')
@@ -872,6 +874,12 @@ class SystemUtils(_UtilsBase):
     ):
         """Load data from JSON file or string, then cast to target type. See `from_file()`.
 
+        Note:
+            Floats decode to the same double that `json.loads()` returns. The fast decoder
+            behind `srsly` rounds some decimals off by one unit in the last place (`0.5196`
+            loads as `0.5196000000000001`) unless it is asked for the precise one, and this
+            method asks.
+
         Args:
             file: Path to the file to load, or raw JSON string/bytes.
             tvar: Target type to cast the loaded data to (dict by default). Like `cast()`, you
@@ -887,14 +895,21 @@ class SystemUtils(_UtilsBase):
                 {'a': 1}
                 >>> ut.from_json('[1, 2]', list)
                 [1, 2]
+
+            Decimals keep the value the text spells::
+
+                >>> ut.from_json('[0.5196, 0.6]', list)
+                [0.5196, 0.6]
         """
         if not file:
             return tvar()  # type: ignore
         elif isinstance(file, Path):
             cls.validate_file(file)
-            ret = cls._optional_import('srsly').read_json(file)
+            ret = cls._json_loads(file.read_text(encoding='utf8'))
         elif (text := cls.typist().cast(file, str)) is not None:
-            ret = cls._optional_import('srsly').json_loads(text)
+            if text == '-':  # `srsly.json_loads()` rejects this too; its decoder reads it as `0`
+                raise ValueError('Expected object or value')
+            ret = cls._json_loads(text)
         else:
             raise ValueError(f'Unsupported input type for JSON loading: {type(file)}')
 
@@ -904,6 +919,27 @@ class SystemUtils(_UtilsBase):
             return tvar(ret)  # type: ignore
         else:
             raise TypeError(f'Expected `{tvar}`, got `{type(ret)}`.')
+
+    @classmethod
+    def _json_loads(cls, text: str) -> Any:
+        """Decode JSON text with `srsly`'s fast decoder in its precise-float mode.
+
+        The precise mode raises `ValueError` for doubles below the normal range (`5e-324`) and for
+        literals past it (`1e400`), which the default mode reads as `0.0` and `inf`. Falling back
+        to the default mode keeps every input that loaded before loading now.
+
+        Args:
+            text: The JSON document.
+        Returns:
+            The decoded value.
+        Raises:
+            ValueError: If the text is not valid JSON.
+        """
+        ujson = cls._optional_import('srsly').ujson
+        try:
+            return ujson.loads(text, precise_float=True)
+        except ValueError:
+            return ujson.loads(text)
 
     @classmethod
     def is_pathy(cls, text: str) -> bool:
@@ -926,16 +962,25 @@ class SystemUtils(_UtilsBase):
 
     @overload
     @classmethod
-    def from_yaml(cls, file: FileParam) -> dict: ...
+    def from_yaml(cls, file: FileParam, *, yaml_version: YamlVersion = '1.2') -> dict: ...
     @overload
     @classmethod
-    def from_yaml(cls, file: FileParam, tvar: type[F], cast: bool = True) -> F: ...
+    def from_yaml(
+        cls,
+        file: FileParam,
+        tvar: type[F],
+        cast: bool = True,
+        *,
+        yaml_version: YamlVersion = '1.2',
+    ) -> F: ...
     @classmethod
     def from_yaml(
         cls,
         file: FileParam,
         tvar: type[F] = dict,  # ty:ignore[invalid-parameter-default]
         cast: bool = True,
+        *,
+        yaml_version: YamlVersion = '1.2',
     ) -> F:
         r"""Load data from YAML file or string, then cast to target type. See `from_file()`.
 
@@ -943,16 +988,28 @@ class SystemUtils(_UtilsBase):
             Complete markdown fences tagged `yaml` or `yml` are unwrapped case-insensitively;
             spaces around the tag and surrounding block are ignored.
 
+        Note:
+            The default reads YAML 1.2, which `PyYAML` (`yaml.safe_load()`) does not: it reads
+            YAML 1.1. Plain scalars differ in two ways. An unquoted `0892667311` or `080` is an
+            integer in 1.2 (`892667311`, `80`) but a string in 1.1, which keeps its leading zero
+            when a digit is not octal. An unquoted `yes`, `no`, `on` or `off` is a string in 1.2
+            but a boolean in 1.1. Quoted scalars read the same in both. Quote the values that must
+            stay text, or pass `yaml_version='1.1'` for files written for `PyYAML`. A `%YAML`
+            directive in the document wins over the argument.
+
         Args:
             file: Path to the file to load, or raw YAML string/bytes.
             tvar: Target type to cast the loaded data to (dict by default). Like `cast()`, you
                   can use complex, nested types here if desired.
             cast: If False, data that doesn't match the expected return type raises an error.
+            yaml_version: The YAML specification that resolves plain scalars, `'1.2'` (default)
+                or `'1.1'`. In 1.1 an unquoted `0123` is the octal integer `83`, and `y` and `n`
+                are booleans, where `PyYAML` reads them as strings.
         Returns:
             Loaded and cast data from the file/string.
         Raises:
             ValueError: If an input beginning with a markdown fence is not a complete `yaml` or
-                `yml` block.
+                `yml` block, or if `yaml_version` names neither specification.
         Examples:
             Parse raw or markdown-fenced YAML::
 
@@ -961,7 +1018,17 @@ class SystemUtils(_UtilsBase):
                 {'a': 1, 'b': ['x', 'y']}
                 >>> ut.from_yaml('```YML\nanswer: 42\n```')
                 {'answer': 42}
+
+            An unquoted identifier loses its leading zero under YAML 1.2, and keeps it under 1.1::
+
+                >>> ut.from_yaml('isbn: 0892667311')
+                {'isbn': 892667311}
+                >>> ut.from_yaml('isbn: 0892667311', yaml_version='1.1')
+                {'isbn': '0892667311'}
         """
+        if yaml_version not in ('1.1', '1.2'):
+            raise ValueError(f"Unsupported YAML version: {yaml_version!r} (use '1.1' or '1.2').")
+
         # I. Parse the content using an external library
         if not file:
             # I.i. Empty case
@@ -969,7 +1036,10 @@ class SystemUtils(_UtilsBase):
         elif isinstance(file, Path):
             # I.ii. Local case: Read directly from file
             cls.validate_file(file)
-            ret = cls._optional_import('srsly').read_yaml(file)
+            if yaml_version == '1.1':
+                ret = cls._yaml11_loads(file.read_text(encoding='utf8'))
+            else:
+                ret = cls._optional_import('srsly').read_yaml(file)
         else:
             # I.iii. Main Case: Attempt to parse in-memory YAML strings
             text = file.decode() if isinstance(file, bytes) else file
@@ -981,7 +1051,10 @@ class SystemUtils(_UtilsBase):
                     )
                 text = match.group('content')
 
-            ret = cls._optional_import('srsly').yaml_loads(text)
+            if yaml_version == '1.1':
+                ret = cls._yaml11_loads(text)
+            else:
+                ret = cls._optional_import('srsly').yaml_loads(text)
 
         # II. Verify & format the response
         # if isinstance(ret, tvar):
@@ -993,6 +1066,27 @@ class SystemUtils(_UtilsBase):
             with ctx.suppress(ValueError):
                 return tvar(ret)  # type: ignore
         raise TypeError(f'Expected `{tvar}`, got `{type(ret)}`.')
+
+    @classmethod
+    def _yaml11_loads(cls, text: str) -> Any:
+        """Parse YAML text as specification 1.1 with the loader that `srsly` configures.
+
+        Args:
+            text: The YAML document.
+        Returns:
+            The parsed value.
+        Raises:
+            ValueError: If the text is not valid YAML, worded as `srsly.yaml_loads()` words it.
+        """
+        cls._optional_import('srsly')  # clear error naming `srsly` if entirely missing
+        from srsly._yaml_api import CustomYaml as _CustomYaml
+
+        loader = _CustomYaml()
+        loader.version = (1, 1)
+        try:
+            return loader.load(text)
+        except Exception as e:
+            raise ValueError(f'Invalid YAML: {e}') from e
 
     @overload
     @classmethod

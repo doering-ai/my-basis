@@ -633,6 +633,10 @@ class TestSystemUtils:
         [
             ('{"a": 1}', list, False, TypeError, 'Expected'),
             (object(), dict, True, ValueError, 'Unsupported input type'),
+            # A lone minus sign is not a document, though the fast decoder reads it as `0`
+            ('-', dict, True, ValueError, 'Expected object or value'),
+            # Text that is cut short fails in both decoding modes
+            ('{"a": ', dict, True, ValueError, 'Expected object or value'),
         ],
     )
     def test_from_json__invalid(
@@ -646,6 +650,46 @@ class TestSystemUtils:
         """Test type mismatches and unsupported runtime inputs."""
         with pyt.raises(error, match=message):
             cls.from_json(content, tvar, cast=cast)  # pyrefly: ignore[bad-argument-type]
+
+    @pyt.mark.parametrize(
+        'text, as_file',
+        [
+            # Decimals that the fast decoder rounds up by one unit in the last place
+            ('{"mean": 0.5196}', False),
+            ('{"mean": 0.5196}', True),
+            ('[0.6, 0.2246, 0.7646, 0.1]', False),
+            ('[0.6, 0.2246, 0.7646, 0.1]', True),
+            # The edges of the double range
+            ('[1.7976931348623157e308, 2.2250738585072014e-308]', False),
+            ('[-0.0, 1e22, 123456789.123456789, 1E5]', False),
+            # Integers stay integers
+            ('[0, -7, 9007199254740993]', False),
+        ],
+    )
+    def test_from_json__floats_match_stdlib(self, tmp_path, text: str, as_file: bool):
+        """Test every number decodes to what `json.loads` returns, for text and for files."""
+        expected = json.loads(text)
+        source: str | Path = text
+        if as_file:
+            source = tmp_path / 'floats.json'
+            source.write_text(text)
+        result = cls.from_json(source, type(expected))
+        # Re-serializing compares the digits and the int/float split, which `==` forgives
+        assert json.dumps(result) == json.dumps(expected)
+
+    @pyt.mark.parametrize(
+        'text, expected',
+        [
+            # Past the double range: the precise decoder refuses, the default mode answers
+            ('[1e400]', [float('inf')]),
+            ('[-1e400]', [float('-inf')]),
+            # Below the normal range the default mode answers zero, as it did before
+            ('[5e-324]', [0.0]),
+        ],
+    )
+    def test_from_json__range_fallback(self, text: str, expected: list):
+        """Test that inputs which loaded before the precise decoder still load."""
+        assert cls.from_json(text, list) == expected
 
     # ---------------
     # `*2` is_pathy
@@ -725,6 +769,63 @@ class TestSystemUtils:
         """Test type mismatches and malformed fenced YAML."""
         with pyt.raises(error, match=message):
             cls.from_yaml(content, tvar, cast=cast)
+
+    @pyt.mark.parametrize(
+        'content, as_file, yaml_version, expected',
+        [
+            # Plain scalars with a leading zero: an integer in 1.2, a string in 1.1 unless octal
+            ('id: 0892667311', False, '1.2', {'id': 892667311}),
+            ('id: 0892667311', False, '1.1', {'id': '0892667311'}),
+            ('id: 0892667311', True, '1.1', {'id': '0892667311'}),
+            ('ddc: 080', False, '1.2', {'ddc': 80}),
+            ('ddc: 080', False, '1.1', {'ddc': '080'}),
+            ('ddc: 0123', False, '1.1', {'ddc': 83}),
+            ('ddc: 0123', False, '1.2', {'ddc': 123}),
+            # Quoted scalars are text in both specifications
+            ("id: '0892667311'", False, '1.2', {'id': '0892667311'}),
+            ("id: '0892667311'", False, '1.1', {'id': '0892667311'}),
+            # Words 1.1 reads as booleans
+            ('on: yes', False, '1.2', {'on': 'yes'}),
+            ('on: yes', False, '1.1', {True: True}),
+            ('flags: [no, off]', False, '1.1', {'flags': [False, False]}),
+            ('flags: [no, off]', False, '1.2', {'flags': ['no', 'off']}),
+            # What the two agree on
+            ('a: 1\nb: [x, 2.5]\nc: true', False, '1.1', {'a': 1, 'b': ['x', 2.5], 'c': True}),
+            ('a: 1\nb: [x, 2.5]\nc: true', False, '1.2', {'a': 1, 'b': ['x', 2.5], 'c': True}),
+            ('', False, '1.1', {}),
+            ('```yaml\nid: 080\n```', False, '1.1', {'id': '080'}),
+            (b'id: 080', False, '1.1', {'id': '080'}),
+        ],
+    )
+    def test_from_yaml__version(
+        self,
+        tmp_path,
+        content: str | bytes,
+        as_file: bool,
+        yaml_version: Any,
+        expected: object,
+    ):
+        """Test that `yaml_version` picks how plain scalars resolve, for text and for files."""
+        source: str | bytes | Path = content
+        if as_file:
+            source = tmp_path / 'version.yaml'
+            source.write_text(content if isinstance(content, str) else content.decode())
+        assert cls.from_yaml(source, yaml_version=yaml_version) == expected
+
+    @pyt.mark.parametrize(
+        'content, yaml_version, error, message',
+        [
+            ('a: 1', '2', ValueError, 'Unsupported YAML version'),
+            ('a: 1', '1.0', ValueError, 'Unsupported YAML version'),
+            ('a: [1', '1.1', ValueError, 'Invalid YAML'),
+        ],
+    )
+    def test_from_yaml__version_invalid(
+        self, content: str, yaml_version: Any, error: type[Exception], message: str
+    ):
+        """Test an unknown version and malformed 1.1 text both raise ValueError."""
+        with pyt.raises(error, match=message):
+            cls.from_yaml(content, yaml_version=yaml_version)
 
     # ---------------
     # `*2` from_toml

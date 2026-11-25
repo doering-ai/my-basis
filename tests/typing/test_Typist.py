@@ -179,6 +179,18 @@ class TestTypist:
         assert data == expected
 
     @pyt.mark.parametrize(
+        'yaml, yaml_version, expected',
+        [
+            (['ddc: 080', 'isbn: 0892667311'], '1.2', dict(ddc=80, isbn=892667311)),
+            (['ddc: 080', 'isbn: 0892667311'], '1.1', dict(ddc='080', isbn='0892667311')),
+        ],
+    )
+    def test_from_yaml__version(self, yaml: list[str], yaml_version: Any, expected: Any):
+        """Test the facade forwards `yaml_version` to `ut.from_yaml`."""
+        data = typist.from_yaml('\n'.join(yaml), dict, yaml_version=yaml_version)
+        assert data == expected
+
+    @pyt.mark.parametrize(
         'data, full, expected',
         [
             (Record('example', 2), False, {'name': 'example', 'count': 2}),

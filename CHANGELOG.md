@@ -6,6 +6,10 @@ Where a change is a behavior break rather than an internal fix, it's called out 
 
 ## [Unreleased]
 
+## [1.4.1] — prepared, unpublished
+
+- Name the right process in the error that `Command.execute(check=True)` raises on a pipe. `check` tests the last process's code, but the `subprocess.CalledProcessError` carried the first process's argv and both processes' stderr, so it could name a command that had exited 0. Its `cmd`, `output` and `stderr` now describe the last process alone, the one that reported the code. A first process that fails while the last succeeds still returns code 0 and raises nothing, as in a shell without `pipefail`, and the returned `err` of a pipe still joins both stderr streams. Calls without `check`, `out` redirects and `TimeoutExpired`, which already named the process that overran, are unchanged. The `check` option arrived in 1.4.0, which is unpublished.
+
 ## [1.4.0] — prepared, unpublished
 
 - Read JSON floats exactly. `ut.from_json` (and so `ut.from_file`, `ty.from_json` and every `.json` load) returned some decimals one unit in the last place off, because the fast decoder behind `srsly` is only exact when asked: `0.5196` loaded as `0.5196000000000001`. It now matches `json.loads` on every number, and the 65 of 658 tracked JSON files in `~/my/ai` that differed now match. **Behavior change:** a float that was off by one unit now loads as the double its text spells. The exact decoder refuses doubles below the normal range and past the largest one (`5e-324`, `1e400`); a document that holds one falls back, whole, to the previous mode and loads as before (`0.0`, `inf`). A lone `-` still raises.

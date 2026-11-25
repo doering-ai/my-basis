@@ -30,6 +30,26 @@ WRITE_RAW = (
 )
 
 
+def stage(tag: str, code: int) -> str:
+    """A child script that prints `tag` to stdout and to stderr, then exits with `code`."""
+    return f'import sys; print("{tag}"); print("{tag}", file=sys.stderr); sys.exit({code})'
+
+
+def hung(tag: str) -> str:
+    """A child script that overruns any timeout, its `tag` a comment that tells it apart."""
+    return f'{SLEEP}  # {tag}'
+
+
+def argv(script: str) -> list[str]:
+    """The argv that a `sys.executable -c` child of `script` is started with."""
+    return [sys.executable, '-c', script]
+
+
+def pipe(first: str, last: str) -> Command:
+    """The command `first | last`, each a `sys.executable -c` child."""
+    return cls.new(*argv(first), options=dict(pipe=cls.new(*argv(last))))
+
+
 ############
 ### BODY ###
 ############
@@ -431,6 +451,83 @@ class TestCommand:
         assert bad.execute().code == 3
         with pyt.raises(sbp.CalledProcessError):
             bad.execute(check=True)
+
+    @pyt.mark.parametrize(
+        'first, last, kwargs, code, out, err',
+        [
+            # The last stage fails: the error is its own, with only its own streams
+            (stage('a', 0), stage('b', 3), dict(), 3, 'b\n', 'b\n'),
+            (stage('a', 0), stage('b', 3), dict(binary=True), 3, b'b\n', b'b\n'),
+            # Both fail: the reported code is the last's, so the error names the last
+            (stage('a', 2), stage('b', 5), dict(), 5, 'b\n', 'b\n'),
+        ],
+    )
+    def test_execute__pipe_check_names_failing_stage(
+        self, first: str, last: str, kwargs: dict[str, Any], code: int, out: Any, err: Any
+    ):
+        """Test `check` on a pipe raises for the last process: its argv, code, stdout and stderr."""
+        with pyt.raises(sbp.CalledProcessError) as info:
+            pipe(first, last).execute(check=True, **kwargs)
+        assert info.value.cmd == argv(last)
+        assert info.value.returncode == code
+        assert info.value.output == out
+        assert info.value.stderr == err
+
+    @pyt.mark.parametrize(
+        'first, last, kwargs, expected',
+        [
+            # The first stage fails, the last succeeds: code 0 with or without `check`
+            (stage('a', 2), stage('b', 0), dict(), cls.Result(0, 'b', 'a\nb')),
+            (stage('a', 2), stage('b', 0), dict(check=True), cls.Result(0, 'b', 'a\nb')),
+            (
+                stage('a', 2),
+                stage('b', 0),
+                dict(check=True, binary=True),
+                cls.BytesResult(0, b'b\n', b'a\nb\n'),
+            ),
+            # Without `check` a failing last stage is returned, both stderrs joined, as ever
+            (stage('a', 0), stage('b', 3), dict(), cls.Result(3, 'b', 'a\nb')),
+            (stage('a', 2), stage('b', 5), dict(), cls.Result(5, 'b', 'a\nb')),
+        ],
+    )
+    def test_execute__pipe_reports_last_code(
+        self, first: str, last: str, kwargs: dict[str, Any], expected: tuple
+    ):
+        """Test a pipe returns the last process's code, and `check` raises for that code only."""
+        assert pipe(first, last).execute(**kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'first, last, hanging',
+        [
+            # Either stage may overrun, and the error names the one that did
+            (hung('a'), stage('b', 0), hung('a')),
+            (stage('a', 0), hung('b'), hung('b')),
+        ],
+    )
+    def test_execute__pipe_timeout_names_stage(self, first: str, last: str, hanging: str):
+        """Test a pipe's `TimeoutExpired` carries the argv of the process that overran."""
+        with pyt.raises(sbp.TimeoutExpired) as info:
+            pipe(first, last).execute(timeout=1)
+        assert info.value.cmd == argv(hanging)
+
+    @pyt.mark.parametrize(
+        'kwargs, out, err',
+        [
+            (dict(), '', 'bad\n'),
+            (dict(binary=True), b'', b'bad\n'),
+        ],
+    )
+    def test_execute__out_check(self, tmp_path, kwargs: dict[str, Any], out: Any, err: Any):
+        """Test `check` on a command that appends to a file names it; its stdout is in the file."""
+        outfile = tmp_path / 'out.txt'
+        cmd = cls.new(*argv(FAIL), options=dict(out=str(outfile)))
+        with pyt.raises(sbp.CalledProcessError) as info:
+            cmd.execute(check=True, **kwargs)
+        assert info.value.cmd == argv(FAIL)
+        assert info.value.returncode == 3
+        assert info.value.output == out
+        assert info.value.stderr == err
+        assert outfile.read_text() == 'partial\n'
 
     @pyt.mark.parametrize(
         'kwargs, written, expected',

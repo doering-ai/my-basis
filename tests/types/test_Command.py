@@ -3,6 +3,8 @@
 ############
 ### STANDARD
 from typing import Any
+import subprocess as sbp
+import sys
 
 ### EXTERNAL
 import pydantic as pyd
@@ -15,6 +17,17 @@ from my.types import Command
 ### DATA ###
 ############
 cls = Command
+
+#: Child programs, run as `sys.executable -c <script>`, so no test depends on a tool on `PATH`.
+ECHO_STDIN = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'
+UPPER_STDIN = 'import sys; sys.stdout.write(sys.stdin.read().upper())'
+PRINT_ENV = 'import os; print(os.environ.get("MY_PROBE"), os.environ.get("MY_INHERITED"))'
+PRINT_ARGV = 'import sys; print(sys.argv[1:])'
+SLEEP = 'import time; time.sleep(30)'
+FAIL = 'import sys; sys.stderr.write("bad\\n"); sys.stdout.write("partial\\n"); sys.exit(3)'
+WRITE_RAW = (
+    'import sys; sys.stdout.buffer.write(b" \\xff\\x00 x\\n"); sys.stderr.buffer.write(b"e\\n")'
+)
 
 
 ############
@@ -292,6 +305,154 @@ class TestCommand:
         assert code == 0
         assert stdout == ''
         assert 'to file async' in outfile.read_text()
+
+    # ---------------------------------------------------------
+    # `run` / `execute` options: input, binary, env, timeout, check
+    # ---------------------------------------------------------
+    @pyt.mark.parametrize(
+        'script, kwargs, expected',
+        [
+            # Text in, text out (stripped, as ever)
+            (ECHO_STDIN, dict(_input='abc\n'), cls.Result(0, 'abc', '')),
+            (UPPER_STDIN, dict(_input='abc'), cls.Result(0, 'ABC', '')),
+            # Bytes in to a text capture are decoded, str in to a binary one are encoded
+            (UPPER_STDIN, dict(_input=b'abc'), cls.Result(0, 'ABC', '')),
+            (ECHO_STDIN, dict(_input='é', _binary=True), cls.BytesResult(0, 'é'.encode(), b'')),
+            # Bytes out are raw: not decoded, not stripped
+            (WRITE_RAW, dict(_binary=True), cls.BytesResult(0, b' \xff\x00 x\n', b'e\n')),
+            (
+                ECHO_STDIN,
+                dict(_input=b'\xff\x00', _binary=True),
+                cls.BytesResult(0, b'\xff\x00', b''),
+            ),
+            # No input given: stdin is untouched and the options are all off
+            ('print("hi")', dict(), cls.Result(0, 'hi', '')),
+            ('print("hi")', dict(_binary=True), cls.BytesResult(0, b'hi\n', b'')),
+            # A failing exit code is returned, not raised, unless `_check` says so
+            (FAIL, dict(), cls.Result(3, 'partial', 'bad')),
+            (FAIL, dict(_binary=True), cls.BytesResult(3, b'partial\n', b'bad\n')),
+            (FAIL, dict(_check=False), cls.Result(3, 'partial', 'bad')),
+        ],
+    )
+    def test_run__options(self, script: str, kwargs: dict[str, Any], expected: tuple):
+        """Test `run` feeds stdin, keeps bytes raw, and returns the code unless told to raise."""
+        assert cls.run(sys.executable, '-c', script, **kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'kwargs, out, err',
+        [
+            (dict(_check=True), 'partial\n', 'bad\n'),
+            (dict(_check=True, _binary=True), b'partial\n', b'bad\n'),
+        ],
+    )
+    def test_run__check(self, kwargs: dict[str, Any], out: str | bytes, err: str | bytes):
+        """Test `_check` raises CalledProcessError, raw output attached, for a non-zero exit."""
+        with pyt.raises(sbp.CalledProcessError) as info:
+            cls.run(sys.executable, '-c', FAIL, **kwargs)
+        assert info.value.returncode == 3
+        assert info.value.output == out
+        assert info.value.stderr == err
+        assert info.value.cmd[:2] == [sys.executable, '-c']
+
+    def test_run__check_passes_on_success(self):
+        """Test `_check` is silent when the process exits 0."""
+        assert cls.run(sys.executable, '-c', 'print(1)', _check=True) == cls.Result(0, '1', '')
+
+    @pyt.mark.parametrize(
+        'env, expected',
+        [
+            # Inherited by default
+            (None, 'None yes'),
+            # Given in full: replaces the inherited environment, as `subprocess.run` does
+            ({'MY_PROBE': 'v'}, 'v None'),
+            # Given as an overlay by the caller
+            ('overlay', 'v yes'),
+        ],
+    )
+    def test_run__env(self, monkeypatch, env: Any, expected: str):
+        """Test `_env` is the whole environment of the process, and None inherits."""
+        import os
+
+        monkeypatch.setenv('MY_INHERITED', 'yes')
+        monkeypatch.delenv('MY_PROBE', raising=False)
+        if env == 'overlay':
+            env = {**os.environ, 'MY_PROBE': 'v'}
+        code, out, _ = cls.run(sys.executable, '-c', PRINT_ENV, _env=env)
+        assert (code, out) == (0, expected)
+
+    def test_run__timeout(self):
+        """Test `_timeout` kills a process that overruns it and raises TimeoutExpired."""
+        with pyt.raises(sbp.TimeoutExpired) as info:
+            cls.run(sys.executable, '-c', SLEEP, _timeout=0.3)
+        assert info.value.timeout == 0.3
+
+    def test_run__timeout_not_reached(self):
+        """Test a process that finishes within `_timeout` returns as usual."""
+        assert cls.run(sys.executable, '-c', 'print(1)', _timeout=30) == cls.Result(0, '1', '')
+
+    def test_run__flags_named_like_options_stay_flags(self):
+        """Test `timeout=`, `check=`, `env=` and `input=` are still flags: only `_x` are options."""
+        code, out, _ = cls.run(
+            sys.executable,
+            '-c',
+            PRINT_ARGV,
+            timeout=5,
+            check=True,
+            env='x',
+            input='y',
+            options=dict(named_args_last=True),
+        )
+        assert code == 0
+        assert out == "['--timeout', '5', '--check', '--env', 'x', '--input', 'y']"
+
+    @pyt.mark.parametrize(
+        'kwargs, expected',
+        [
+            (dict(), cls.Result(0, 'AB', '')),
+            (dict(binary=True), cls.BytesResult(0, b'AB\n', b'')),
+            (dict(input='ab'), cls.Result(0, 'AB', '')),
+        ],
+    )
+    def test_execute__with_pipe_options(self, kwargs: dict[str, Any], expected: tuple):
+        """Test the options reach both processes of a pipe: input to the first, binary to both."""
+        first = cls.new(sys.executable, '-c', ECHO_STDIN if kwargs.get('input') else 'print("ab")')
+        first.options.pipe = cls.new(sys.executable, '-c', UPPER_STDIN)
+        assert first.execute(**kwargs) == expected
+
+    def test_execute__pipe_timeout_and_check(self):
+        """Test a pipe's second process obeys the timeout, and `check` tests the last code."""
+        slow = cls.new(sys.executable, '-c', 'print("x")')
+        slow.options.pipe = cls.new(sys.executable, '-c', SLEEP)
+        with pyt.raises(sbp.TimeoutExpired):
+            slow.execute(timeout=0.5)
+
+        bad = cls.new(sys.executable, '-c', 'print("x")')
+        bad.options.pipe = cls.new(sys.executable, '-c', FAIL)
+        assert bad.execute().code == 3
+        with pyt.raises(sbp.CalledProcessError):
+            bad.execute(check=True)
+
+    @pyt.mark.parametrize(
+        'kwargs, written, expected',
+        [
+            (dict(input='ab\n'), 'ab\n', cls.Result(0, '', '')),
+            (dict(input=b'ab\n', binary=True), 'ab\n', cls.BytesResult(0, b'', b'')),
+        ],
+    )
+    def test_execute__with_out_options(
+        self, tmp_path, kwargs: dict[str, Any], written: str, expected: tuple
+    ):
+        """Test options on a command that appends its output to a file."""
+        outfile = tmp_path / 'out.txt'
+        cmd = cls.new(sys.executable, '-c', ECHO_STDIN, options=dict(out=str(outfile)))
+        assert cmd.execute(**kwargs) == expected
+        assert outfile.read_text() == written
+
+    def test_execute__defaults_unchanged(self):
+        """Test a bare `execute()` still returns the stripped-text `Result` it always did."""
+        result = cls.new(sys.executable, '-c', 'print(" a ")').execute()
+        assert isinstance(result, cls.Result)
+        assert result == (0, 'a', '')
 
     # ----------------
     # Edge Cases Tests

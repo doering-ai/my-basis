@@ -6,6 +6,14 @@ Where a change is a behavior break rather than an internal fix, it's called out 
 
 ## [Unreleased]
 
+## [1.4.0] — prepared, unpublished
+
+- Read JSON floats exactly. `ut.from_json` (and so `ut.from_file`, `ty.from_json` and every `.json` load) returned some decimals one unit in the last place off, because the fast decoder behind `srsly` is only exact when asked: `0.5196` loaded as `0.5196000000000001`. It now matches `json.loads` on every number, and the 65 of 658 tracked JSON files in `~/my/ai` that differed now match. **Behavior change:** a float that was off by one unit now loads as the double its text spells. The exact decoder refuses doubles below the normal range and past the largest one (`5e-324`, `1e400`); a document that holds one falls back, whole, to the previous mode and loads as before (`0.0`, `inf`). A lone `-` still raises.
+- Add `yaml_version='1.1'` to `ut.from_yaml` and `ty.from_yaml` for files written for `PyYAML`. The default stays YAML 1.2, which differs from `yaml.safe_load` (YAML 1.1) on unquoted scalars: `0892667311` and `080` are integers in 1.2 and strings in 1.1, and `yes`, `no`, `on` and `off` are strings in 1.2 and booleans in 1.1. Quoted values read the same in both. The 1.1 reader also takes `y` and `n` as booleans, which `PyYAML` does not. An unknown version raises `ValueError`.
+- Add `ut.sha256(data)`, the hex SHA-256 of bytes, UTF-8 text, or a `Path` read in chunks, and `ut.canonical_json(value, *, ensure_ascii=True, indent=None, newline=False)`, sorted-key JSON that is compact or indented, with NaN and infinities refused, written by the standard library so the bytes are pinned. They replace the hand-rolled `hashlib.sha256` and `json.dumps(sort_keys=True, separators=(',', ':'))` helpers that repositories copy.
+- Give `Command.execute` the keyword-only `timeout`, `check`, `env`, `input` and `binary`, and `Command.run` the same as `_timeout`, `_check`, `_env`, `_input` and `_binary` (the underscore keeps them apart from command flags, as with `exa`'s `_cwd`). A timeout raises `subprocess.TimeoutExpired` and `check` raises `subprocess.CalledProcessError`. `binary` returns the new `Command.BytesResult`, raw and unstripped; calls that pass none of them behave and return as before. `execute_async` is unchanged.
+- Add the new calls to the `adopt-my-basis` skill's opportunity map.
+
 ## [1.3.0] — prepared, unpublished
 
 - Make `from my.regex import RegexStore` cheap to import. It no longer loads numpy, pandas, dateutil or srsly, and `my.typing`, `my.caches`, asyncio and `unittest` stay unloaded until a call needs them. On myForm's format path the import adds 25 ms where it added 85 ms (241 modules become 54), and `from my import ut` adds 11 ms where it added 19. `tests/test_lean_regex_import.py` fails if any of them comes back.

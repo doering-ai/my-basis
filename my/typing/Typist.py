@@ -41,6 +41,7 @@ from ..infra.types import (
     Struct,
 )
 from ..utils import ut
+from ..utils.SystemUtils import YamlVersion
 from .MyType import MyType, TypeArg
 from .match import TypeMatch
 from .cast import TypeCast, Transform, CastFlags, CastPreset
@@ -970,10 +971,24 @@ class Typist(TypeCheck, TypeMatch, TypeCast):
         return ut.from_json(file, tvar, cast)
 
     @overload
-    def from_yaml(self, file: FileParam) -> dict: ...
+    def from_yaml(self, file: FileParam, *, yaml_version: YamlVersion = '1.2') -> dict: ...
     @overload
-    def from_yaml(self, file: FileParam, tvar: type[F], cast: bool = True) -> F: ...
-    def from_yaml(self, file: FileParam, tvar: type = dict, cast: bool = True) -> Any:
+    def from_yaml(
+        self,
+        file: FileParam,
+        tvar: type[F],
+        cast: bool = True,
+        *,
+        yaml_version: YamlVersion = '1.2',
+    ) -> F: ...
+    def from_yaml(
+        self,
+        file: FileParam,
+        tvar: type = dict,
+        cast: bool = True,
+        *,
+        yaml_version: YamlVersion = '1.2',
+    ) -> Any:
         """Load & cast data from a YAML file or string. See ``ut.from_yaml()``.
 
         Examples:
@@ -984,8 +999,13 @@ class Typist(TypeCheck, TypeMatch, TypeCast):
                 {'a': [1, 2]}
                 >>> ty.from_yaml('[1, 2]', list[int])
                 [1, 2]
+
+            Read an unquoted ``080`` as the string ``PyYAML`` returns, not the integer::
+
+                >>> ty.from_yaml('ddc: 080', yaml_version='1.1')
+                {'ddc': '080'}
         """
-        return ut.from_yaml(file, tvar, cast)
+        return ut.from_yaml(file, tvar, cast, yaml_version=yaml_version)
 
     @overload
     def from_toml(self, file: FileParam) -> dict: ...

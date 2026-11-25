@@ -5,6 +5,7 @@
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any
+import hashlib
 import importlib
 import json
 import logging
@@ -36,6 +37,20 @@ def keep_offset(value: object) -> str:
 ############
 ### DATA ###
 ############
+#: Values spanning what the fleet's hand-rolled JSON helpers see: nesting, key order, text outside
+#: ASCII, floats, empty containers, and `None`.
+CANONICAL_INPUTS: dict[str, object] = {
+    'nested': {'z': [1, {'b': 2, 'a': [3, None]}], 'a': {'y': True, 'x': False}},
+    'non-ascii': {'name': 'é', 'cjk': '日本語', 'astral': '\U0001f600'},
+    'floats': [0.5196, 1.0, 1e22, -0.0, 123456789.125, 2.5e-7],
+    'empty-dict': {},
+    'empty-list': [],
+    'none': None,
+    'key-order': {'b': 1, 'a': 2, 'B': 3, '': 4, '10': 5, '9': 6},
+    'scalar': 'text',
+}
+
+
 class _ExampleModel(pyd.BaseModel):
     """A simple pydantic model for testing _multiprint_data."""
 
@@ -633,6 +648,10 @@ class TestSystemUtils:
         [
             ('{"a": 1}', list, False, TypeError, 'Expected'),
             (object(), dict, True, ValueError, 'Unsupported input type'),
+            # A lone minus sign is not a document, though the fast decoder reads it as `0`
+            ('-', dict, True, ValueError, 'Expected object or value'),
+            # Text that is cut short fails in both decoding modes
+            ('{"a": ', dict, True, ValueError, 'Expected object or value'),
         ],
     )
     def test_from_json__invalid(
@@ -646,6 +665,46 @@ class TestSystemUtils:
         """Test type mismatches and unsupported runtime inputs."""
         with pyt.raises(error, match=message):
             cls.from_json(content, tvar, cast=cast)  # pyrefly: ignore[bad-argument-type]
+
+    @pyt.mark.parametrize(
+        'text, as_file',
+        [
+            # Decimals that the fast decoder rounds up by one unit in the last place
+            ('{"mean": 0.5196}', False),
+            ('{"mean": 0.5196}', True),
+            ('[0.6, 0.2246, 0.7646, 0.1]', False),
+            ('[0.6, 0.2246, 0.7646, 0.1]', True),
+            # The edges of the double range
+            ('[1.7976931348623157e308, 2.2250738585072014e-308]', False),
+            ('[-0.0, 1e22, 123456789.123456789, 1E5]', False),
+            # Integers stay integers
+            ('[0, -7, 9007199254740993]', False),
+        ],
+    )
+    def test_from_json__floats_match_stdlib(self, tmp_path, text: str, as_file: bool):
+        """Test every number decodes to what `json.loads` returns, for text and for files."""
+        expected = json.loads(text)
+        source: str | Path = text
+        if as_file:
+            source = tmp_path / 'floats.json'
+            source.write_text(text)
+        result = cls.from_json(source, type(expected))
+        # Re-serializing compares the digits and the int/float split, which `==` forgives
+        assert json.dumps(result) == json.dumps(expected)
+
+    @pyt.mark.parametrize(
+        'text, expected',
+        [
+            # Past the double range: the precise decoder refuses, the default mode answers
+            ('[1e400]', [float('inf')]),
+            ('[-1e400]', [float('-inf')]),
+            # Below the normal range the default mode answers zero, as it did before
+            ('[5e-324]', [0.0]),
+        ],
+    )
+    def test_from_json__range_fallback(self, text: str, expected: list):
+        """Test that inputs which loaded before the precise decoder still load."""
+        assert cls.from_json(text, list) == expected
 
     # ---------------
     # `*2` is_pathy
@@ -725,6 +784,63 @@ class TestSystemUtils:
         """Test type mismatches and malformed fenced YAML."""
         with pyt.raises(error, match=message):
             cls.from_yaml(content, tvar, cast=cast)
+
+    @pyt.mark.parametrize(
+        'content, as_file, yaml_version, expected',
+        [
+            # Plain scalars with a leading zero: an integer in 1.2, a string in 1.1 unless octal
+            ('id: 0892667311', False, '1.2', {'id': 892667311}),
+            ('id: 0892667311', False, '1.1', {'id': '0892667311'}),
+            ('id: 0892667311', True, '1.1', {'id': '0892667311'}),
+            ('ddc: 080', False, '1.2', {'ddc': 80}),
+            ('ddc: 080', False, '1.1', {'ddc': '080'}),
+            ('ddc: 0123', False, '1.1', {'ddc': 83}),
+            ('ddc: 0123', False, '1.2', {'ddc': 123}),
+            # Quoted scalars are text in both specifications
+            ("id: '0892667311'", False, '1.2', {'id': '0892667311'}),
+            ("id: '0892667311'", False, '1.1', {'id': '0892667311'}),
+            # Words 1.1 reads as booleans
+            ('on: yes', False, '1.2', {'on': 'yes'}),
+            ('on: yes', False, '1.1', {True: True}),
+            ('flags: [no, off]', False, '1.1', {'flags': [False, False]}),
+            ('flags: [no, off]', False, '1.2', {'flags': ['no', 'off']}),
+            # What the two agree on
+            ('a: 1\nb: [x, 2.5]\nc: true', False, '1.1', {'a': 1, 'b': ['x', 2.5], 'c': True}),
+            ('a: 1\nb: [x, 2.5]\nc: true', False, '1.2', {'a': 1, 'b': ['x', 2.5], 'c': True}),
+            ('', False, '1.1', {}),
+            ('```yaml\nid: 080\n```', False, '1.1', {'id': '080'}),
+            (b'id: 080', False, '1.1', {'id': '080'}),
+        ],
+    )
+    def test_from_yaml__version(
+        self,
+        tmp_path,
+        content: str | bytes,
+        as_file: bool,
+        yaml_version: Any,
+        expected: object,
+    ):
+        """Test that `yaml_version` picks how plain scalars resolve, for text and for files."""
+        source: str | bytes | Path = content
+        if as_file:
+            source = tmp_path / 'version.yaml'
+            source.write_text(content if isinstance(content, str) else content.decode())
+        assert cls.from_yaml(source, yaml_version=yaml_version) == expected
+
+    @pyt.mark.parametrize(
+        'content, yaml_version, error, message',
+        [
+            ('a: 1', '2', ValueError, 'Unsupported YAML version'),
+            ('a: 1', '1.0', ValueError, 'Unsupported YAML version'),
+            ('a: [1', '1.1', ValueError, 'Invalid YAML'),
+        ],
+    )
+    def test_from_yaml__version_invalid(
+        self, content: str, yaml_version: Any, error: type[Exception], message: str
+    ):
+        """Test an unknown version and malformed 1.1 text both raise ValueError."""
+        with pyt.raises(error, match=message):
+            cls.from_yaml(content, yaml_version=yaml_version)
 
     # ---------------
     # `*2` from_toml
@@ -826,6 +942,155 @@ class TestSystemUtils:
 
         kept = cls.typist().serialize({'when': when}, cases={datetime: keep_offset})
         assert json.loads(cls.to_json(kept)) == {'when': '2026-10-20T12:34:56-04:00'}
+
+    # ------------------------------
+    # `*2` Hashing and canonical JSON
+    # ------------------------------
+    @pyt.mark.parametrize(
+        'data, expected',
+        [
+            # Bytes
+            (b'', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
+            (b'abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'),
+            # Text is its UTF-8 bytes: no stripping, no newline normalization
+            ('', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
+            ('abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'),
+            ('é', '4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c'),
+            ('日本語 ✓', '82efc577ff540f650c66470f0e788cccfa601d56f1e5350f7078aaa0398f05d3'),
+            (' padded ', 'fcbb3c58e90dce60fdf595f69c4ff76f307995fd461219fd7d50383a84571338'),
+            ('line\r\n', '893e89e669b5a4f9e5136d565f51e341a0c5e5531816c9c1a806d90df66a45f4'),
+            # A `str` is text even when it looks like a path
+            ('/tmp/x.txt', '5e044a98f005ffec08335b07fd993288c16bcb9f849d6373a3339fc21863066f'),
+        ],
+    )
+    def test_sha256(self, data: bytes | str, expected: str):
+        """Test hex digests of bytes and text against known vectors."""
+        assert cls.sha256(data) == expected
+
+    @pyt.mark.parametrize(
+        'content',
+        [
+            b'',
+            b'abc',
+            'é\n'.encode(),
+            # Past the chunk size of any streaming read
+            bytes(range(256)) * 20_000,
+        ],
+    )
+    def test_sha256__path(self, tmp_path, content: bytes):
+        """Test a `Path` hashes the bytes of the file it names, read in chunks."""
+        file = tmp_path / 'blob.bin'
+        file.write_bytes(content)
+        assert cls.sha256(file) == hashlib.sha256(content).hexdigest()
+        assert cls.sha256(file) == cls.sha256(content)
+
+    @pyt.mark.parametrize(
+        'data, error',
+        [
+            (Path('/nonexistent/blob.bin'), FileNotFoundError),
+            ('\ud800', UnicodeEncodeError),
+        ],
+    )
+    def test_sha256__invalid(self, data: str | Path, error: type[Exception]):
+        """Test a missing file and text that UTF-8 cannot encode both raise."""
+        with pyt.raises(error):
+            cls.sha256(data)
+
+    @pyt.mark.parametrize(
+        'value, kwargs, expected',
+        [
+            # Compact, sorted at every depth
+            ({'b': 1, 'a': 2}, {}, '{"a":2,"b":1}'),
+            ({'z': [1, {'b': 2, 'a': [3, None]}]}, {}, '{"z":[1,{"a":[3,null],"b":2}]}'),
+            ({'b': 1, 'a': 2, 'B': 3, '10': 4, '9': 5}, {}, '{"10":4,"9":5,"B":3,"a":2,"b":1}'),
+            # Scalars, empties, and keys that are not strings
+            (None, {}, 'null'),
+            ('text', {}, '"text"'),
+            ({}, {}, '{}'),
+            ([], {}, '[]'),
+            ((1, 2), {}, '[1,2]'),
+            ({2: 'a', 1: 'b'}, {}, '{"1":"b","2":"a"}'),
+            ({None: 'a'}, {}, '{"null":"a"}'),
+            # Floats keep Python's shortest round-trip spelling
+            ([0.5196, 1.0, 1e22, -0.0, 2.5e-7], {}, '[0.5196,1.0,1e+22,-0.0,2.5e-07]'),
+            # Non-ASCII text: escaped by default, written as itself on request
+            ({'name': 'é'}, {}, '{"name":"\\u00e9"}'),
+            ({'name': 'é'}, dict(ensure_ascii=True), '{"name":"\\u00e9"}'),
+            ({'name': 'é'}, dict(ensure_ascii=False), '{"name":"é"}'),
+            ({'s': '\U0001f600'}, {}, '{"s":"\\ud83d\\ude00"}'),
+            ({'s': '\U0001f600'}, dict(ensure_ascii=False), '{"s":"\U0001f600"}'),
+            # A trailing line feed
+            ({'a': 1}, dict(newline=True), '{"a":1}\n'),
+            (None, dict(newline=True), 'null\n'),
+            # Indented form: sorted, one space after the colon, no trailing spaces
+            ({'b': [1], 'a': {}}, dict(indent=2), '{\n  "a": {},\n  "b": [\n    1\n  ]\n}'),
+            ({'a': [1]}, dict(indent=2, newline=True), '{\n  "a": [\n    1\n  ]\n}\n'),
+            ([], dict(indent=2), '[]'),
+            ({'a': 1}, dict(indent=4), '{\n    "a": 1\n}'),
+            ({'é': 1}, dict(indent=2, ensure_ascii=False, newline=True), '{\n  "é": 1\n}\n'),
+        ],
+    )
+    def test_canonical_json(self, value: object, kwargs: dict[str, Any], expected: str):
+        """Test the one form: sorted keys, compact or indented, with the output options."""
+        assert cls.canonical_json(value, **kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'kwargs, helper',
+        [
+            # The groups of hand-rolled helpers that the inventory found in `~/my/ai`
+            (
+                {},
+                lambda v: json.dumps(v, sort_keys=True, separators=(',', ':')),
+            ),
+            (
+                dict(ensure_ascii=False),
+                lambda v: json.dumps(v, sort_keys=True, separators=(',', ':'), ensure_ascii=False),
+            ),
+            (
+                dict(ensure_ascii=False, newline=True),
+                lambda v: (
+                    json.dumps(v, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + '\n'
+                ),
+            ),
+            (
+                dict(indent=2, newline=True),
+                lambda v: json.dumps(v, indent=2, sort_keys=True) + '\n',
+            ),
+            (
+                dict(indent=2, ensure_ascii=False, newline=True),
+                lambda v: json.dumps(v, indent=2, sort_keys=True, ensure_ascii=False) + '\n',
+            ),
+        ],
+    )
+    @pyt.mark.parametrize('name', list(CANONICAL_INPUTS))
+    def test_canonical_json__matches_helpers(self, name: str, kwargs: dict[str, Any], helper: Any):
+        """Test each option set writes the same bytes as the `json.dumps()` call it replaces."""
+        value = CANONICAL_INPUTS[name]
+        assert cls.canonical_json(value, **kwargs) == helper(value)
+
+    @pyt.mark.parametrize('name', list(CANONICAL_INPUTS))
+    def test_canonical_json__round_trips(self, name: str):
+        """Test the text parses back to the value and is stable under a second pass."""
+        text = cls.canonical_json(CANONICAL_INPUTS[name])
+        assert json.loads(text) == CANONICAL_INPUTS[name]
+        assert cls.canonical_json(json.loads(text)) == text
+
+    @pyt.mark.parametrize(
+        'value, error, message',
+        [
+            (float('nan'), ValueError, 'Out of range float values'),
+            ([float('inf')], ValueError, 'Out of range float values'),
+            ({'a': float('-inf')}, ValueError, 'Out of range float values'),
+            ({1, 2}, TypeError, 'not JSON serializable'),
+            ({'when': datetime(2026, 1, 1)}, TypeError, 'not JSON serializable'),
+            (b'bytes', TypeError, 'not JSON serializable'),
+            ({1: 'a', 'b': 2}, TypeError, "'<' not supported"),
+        ],
+    )
+    def test_canonical_json__invalid(self, value: object, error: type[Exception], message: str):
+        """Test values with no canonical text raise instead of being guessed at."""
+        with pyt.raises(error, match=message):
+            cls.canonical_json(value)
 
     # ---------
     # `4` SHELL

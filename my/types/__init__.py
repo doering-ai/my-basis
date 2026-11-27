@@ -12,10 +12,14 @@ from .Buffer import Buffer
 from .Predicate import Predicate
 from .Command import Command
 from .Platform import Platform
+from .models import ArbitraryModel, ClosedModel, FrozenModel
 
 __all__ = [
+    'ArbitraryModel',
     'Buffer',
+    'ClosedModel',
     'Command',
+    'FrozenModel',
     'MyEnum',
     'Platform',
     'Predicate',

@@ -131,7 +131,19 @@ if TYPE_CHECKING:
         META_RGXS,
         COMMON_RGXS,
     )
-    from .types import MyEnum, UniqueId, Uid, Span, Buffer, Predicate, Command, Platform
+    from .types import (
+        MyEnum,
+        UniqueId,
+        Uid,
+        Span,
+        Buffer,
+        Predicate,
+        Command,
+        Platform,
+        FrozenModel,
+        ClosedModel,
+        ArbitraryModel,
+    )
     from .typing import (
         AutocastModel,
         CastFlags,
@@ -227,6 +239,9 @@ __all__ = [
     'Command',
     'MyEnum',
     'Platform',
+    'FrozenModel',
+    'ClosedModel',
+    'ArbitraryModel',
     'Predicate',
     'Span',
     'Uid',
@@ -289,6 +304,9 @@ _LAZY_ATTRS: dict[str, str] = {
     'Command': 'my.types',
     'MyEnum': 'my.types',
     'Platform': 'my.types',
+    'FrozenModel': 'my.types',
+    'ClosedModel': 'my.types',
+    'ArbitraryModel': 'my.types',
     'Predicate': 'my.types',
     'Span': 'my.types',
     'Uid': 'my.types',

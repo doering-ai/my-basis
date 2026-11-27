@@ -17,6 +17,10 @@
 .. automethod:: my.apis.Environment.Environment.get
 ```
 
+```{eval-rst}
+.. automethod:: my.apis.Environment.Environment.live
+```
+
 ## `II` Setters
 
 ```{eval-rst}

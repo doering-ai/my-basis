@@ -106,6 +106,86 @@ class TestSystemUtils:
         assert result.tzinfo == UTC
 
     @pyt.mark.parametrize(
+        'val, kwargs, expected',
+        [
+            # Timestamps: the offset is `+00:00`, or `Z` on request
+            (0, {}, '1970-01-01T00:00:00+00:00'),
+            (0, dict(z=True), '1970-01-01T00:00:00Z'),
+            (1704110400, {}, '2024-01-01T12:00:00+00:00'),
+            (1704110400, dict(z=True), '2024-01-01T12:00:00Z'),
+            # Precision: `auto` writes microseconds only when they are not zero
+            (1.5, {}, '1970-01-01T00:00:01.500000+00:00'),
+            (1.5, dict(timespec='seconds'), '1970-01-01T00:00:01+00:00'),
+            (1.5, dict(timespec='milliseconds'), '1970-01-01T00:00:01.500+00:00'),
+            (1.5, dict(z=True, timespec='milliseconds'), '1970-01-01T00:00:01.500Z'),
+            (0, dict(z=True, timespec='milliseconds'), '1970-01-01T00:00:00.000Z'),
+            (0, dict(z=True, timespec='minutes'), '1970-01-01T00:00Z'),
+            # Datetimes: naive is UTC, an offset is converted
+            (datetime(2024, 1, 1, 12), {}, '2024-01-01T12:00:00+00:00'),
+            (
+                datetime(2024, 1, 1, 12, 0, 0, 123456, tzinfo=UTC),
+                dict(z=True),
+                '2024-01-01T12:00:00.123456Z',
+            ),
+            (
+                datetime(2024, 1, 1, 12, tzinfo=timezone(-timedelta(hours=5))),
+                {},
+                '2024-01-01T17:00:00+00:00',
+            ),
+            (
+                datetime(2024, 1, 1, 12, tzinfo=timezone(-timedelta(hours=5))),
+                dict(z=True),
+                '2024-01-01T17:00:00Z',
+            ),
+        ],
+    )
+    def test_posix_iso(self, val: int | float | datetime, kwargs: dict[str, Any], expected: str):
+        """Test the UTC text of timestamps and datetimes, with the `Z` and precision options."""
+        assert cls.posix_iso(val, **kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'kwargs, expected',
+        [
+            ({}, '2024-01-02T03:04:05.678901+00:00'),
+            (dict(z=True), '2024-01-02T03:04:05.678901Z'),
+            (dict(z=True, timespec='seconds'), '2024-01-02T03:04:05Z'),
+        ],
+    )
+    def test_posix_iso__now(self, patch, kwargs: dict[str, Any], expected: str):
+        """Test a missing value formats the clock read through `posix()`."""
+        now = datetime(2024, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
+        patch.setattr(cls, 'posix', lambda raw=None: now if raw is None else raw)
+        assert cls.posix_iso(**kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'kwargs, helper',
+        [
+            # The hand-written forms of `~/my/ai`, for the aware-UTC datetimes they take
+            ({}, lambda m: m.isoformat()),
+            (
+                dict(z=True, timespec='milliseconds'),
+                lambda m: (
+                    m.astimezone(UTC).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                ),
+            ),
+            (dict(z=True, timespec='seconds'), lambda m: m.strftime('%Y-%m-%dT%H:%M:%SZ')),
+        ],
+    )
+    @pyt.mark.parametrize(
+        'moment',
+        [
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2024, 12, 31, 23, 59, 59, tzinfo=UTC),
+            datetime(2024, 5, 6, 7, 8, 9, 123456, tzinfo=UTC),
+        ],
+    )
+    def test_posix_iso__matches_helpers(
+        self, moment: datetime, kwargs: dict[str, Any], helper: Any
+    ):
+        """Test each option set writes the same text as the call it replaces."""
+        assert cls.posix_iso(moment, **kwargs) == helper(moment)
+
+    @pyt.mark.parametrize(
         'value, expected',
         [
             (None, timedelta(0)),
@@ -1091,6 +1171,109 @@ class TestSystemUtils:
         """Test values with no canonical text raise instead of being guessed at."""
         with pyt.raises(error, match=message):
             cls.canonical_json(value)
+
+    @pyt.mark.parametrize(
+        'value, kwargs, expected',
+        [
+            # Compact text, sorted at every depth
+            ({'a': 1}, {}, '015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862'),
+            (
+                {'b': 1, 'a': 2},
+                {},
+                'd3626ac30a87e6f7a6428233b3c68299976865fa5508e4267c5415c76af7a772',
+            ),
+            (
+                {'z': [1, {'b': 2, 'a': [3, None]}]},
+                {},
+                '0b501360411998d177ff3eeed670eeaeabb5067a67ce4643e2978f9df8bcdfe8',
+            ),
+            (
+                [0.5196, 1.0, 1e22, -0.0, 2.5e-7],
+                {},
+                'f2c00649f5c753b0f687a31dc13a64c3b9079b7f0d05eadf954801fc66404f96',
+            ),
+            # Scalars and empties
+            ({}, {}, '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a'),
+            ([], {}, '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+            (None, {}, '74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b'),
+            ('text', {}, '1e1d0f251d3a76fa2b1bfc81164078572623403887db02988b504b0492e9f076'),
+            # A trailing line feed changes the digest
+            (
+                {'a': 1},
+                dict(newline=True),
+                'e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c',
+            ),
+            # Non-ASCII text: escaped or written as itself
+            (
+                {'name': 'é'},
+                {},
+                'adad3fb0d32adb4fd93b9b1db248f1abe779f418b732b84c974df0110e8b26ab',
+            ),
+            (
+                {'name': 'é'},
+                dict(ensure_ascii=False),
+                '2f16b8477146a1b2ba7d6bb7cf7c9979c191cc2838a107dbf5f0d920b4cb3ba1',
+            ),
+            (
+                {'name': 'é'},
+                dict(ensure_ascii=False, newline=True),
+                '126db238d56f3c6d83c75306fc8e78dc887ddf97e46680aa68d400393fd4e2ec',
+            ),
+        ],
+    )
+    def test_sha256_json(self, value: object, kwargs: dict[str, Any], expected: str):
+        """Test hex digests of canonical JSON against known vectors."""
+        assert cls.sha256_json(value, **kwargs) == expected
+
+    @pyt.mark.parametrize(
+        'kwargs, helper',
+        [
+            # The groups of hand-rolled helpers that the inventory found in `~/my/ai`
+            (
+                {},
+                lambda v: hashlib.sha256(
+                    json.dumps(v, sort_keys=True, separators=(',', ':')).encode()
+                ).hexdigest(),
+            ),
+            (
+                dict(ensure_ascii=False, newline=True),
+                lambda v: hashlib.sha256(
+                    (
+                        json.dumps(v, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+                        + '\n'
+                    ).encode()
+                ).hexdigest(),
+            ),
+        ],
+    )
+    @pyt.mark.parametrize('name', list(CANONICAL_INPUTS))
+    def test_sha256_json__matches_helpers(self, name: str, kwargs: dict[str, Any], helper: Any):
+        """Test each option set gives the digest of the `json.dumps()` call it replaces."""
+        value = CANONICAL_INPUTS[name]
+        assert cls.sha256_json(value, **kwargs) == helper(value)
+
+    @pyt.mark.parametrize('name', list(CANONICAL_INPUTS))
+    def test_sha256_json__is_sha256_of_text(self, name: str):
+        """Test the digest is `sha256()` of the canonical text, in each option set."""
+        value = CANONICAL_INPUTS[name]
+        assert cls.sha256_json(value) == cls.sha256(cls.canonical_json(value))
+        assert cls.sha256_json(value, ensure_ascii=False, newline=True) == cls.sha256(
+            cls.canonical_json(value, ensure_ascii=False, newline=True)
+        )
+
+    @pyt.mark.parametrize(
+        'value, error',
+        [
+            (float('nan'), ValueError),
+            ({'a': float('inf')}, ValueError),
+            ({1, 2}, TypeError),
+            (b'bytes', TypeError),
+        ],
+    )
+    def test_sha256_json__invalid(self, value: object, error: type[Exception]):
+        """Test values with no canonical text raise instead of being hashed."""
+        with pyt.raises(error):
+            cls.sha256_json(value)
 
     # ---------
     # `4` SHELL

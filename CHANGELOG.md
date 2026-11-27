@@ -6,6 +6,14 @@ Where a change is a behavior break rather than an internal fix, it's called out 
 
 ## [Unreleased]
 
+## [1.5.0] — prepared, unpublished
+
+- Add `FrozenModel`, `ClosedModel` and `ArbitraryModel` to `my.types` (and `my`), three Pydantic bases for the `model_config` blocks that projects write by hand: `frozen=True`; `frozen=True` with `extra='forbid'`; and `arbitrary_types_allowed=True`. Pydantic merges the configs of base classes, so a subclass that sets another option such as `strict=True` keeps the base's settings, and a model that needs both the first and the third inherits `class X(FrozenModel, ArbitraryModel)`.
+- Add `ut.posix_iso(val=None, *, z=False, timespec='auto')`, the ISO 8601 text of `ut.posix(val)`. `ut.posix_iso()` is the current time in UTC with the `+00:00` offset, and `z=True` ends it with `Z` instead.
+- Add `ut.sha256_json(value, *, ensure_ascii=True, newline=False)`, the hex SHA-256 of `ut.canonical_json(value)`. With `ensure_ascii=False, newline=True` it is byte-identical to the hand-written `sha256((json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True) + '\n').encode()).hexdigest()`, and a table of digests in the tests pins that form and the other option sets. It refuses NaN and infinities, as `canonical_json` does.
+- Add `env.live(key, default='')`, which reads the process environment as it is now. `env.get` keeps its cache and its copy taken at import, so a variable set after import (by `os.environ`, or a test's `setenv`) is not seen by it. `live` sees it at once, interpolates `$VAR` against the live environment as `get` does, and does not see a value stored with `env.set`.
+- Add the new calls to the `adopt-my-basis` skill's opportunity map.
+
 ## [1.4.1] — prepared, unpublished
 
 - Name the right process in the error that `Command.execute(check=True)` raises on a pipe. `check` tests the last process's code, but the `subprocess.CalledProcessError` carried the first process's argv and both processes' stderr, so it could name a command that had exited 0. Its `cmd`, `output` and `stderr` now describe the last process alone, the one that reported the code. A first process that fails while the last succeeds still returns code 0 and raises nothing, as in a shell without `pipefail`, and the returned `err` of a pipe still joins both stderr streams. Calls without `check`, `out` redirects and `TimeoutExpired`, which already named the process that overran, are unchanged. The `check` option arrived in 1.4.0, which is unpublished.

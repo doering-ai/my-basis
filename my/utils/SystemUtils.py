@@ -134,6 +134,38 @@ class SystemUtils(_UtilsBase):
             return datetime.fromtimestamp(val, UTC)
 
     @classmethod
+    def posix_iso(
+        cls,
+        val: int | float | datetime | None = None,
+        *,
+        z: bool = False,
+        timespec: str = 'auto',
+    ) -> str:
+        """Format a timestamp or datetime as an ISO 8601 string in UTC.
+
+        Args:
+            val: As for `posix()`; None is the current time.
+            z: If True, end the text with `Z` instead of the `+00:00` offset.
+            timespec: The precision, as for `datetime.isoformat()`. `'auto'` (default) writes the
+                microseconds only when they are not zero; `'seconds'` and `'milliseconds'` fix
+                the width.
+        Returns:
+            The ISO 8601 text of the UTC datetime.
+        Examples:
+            The offset is `+00:00` unless `z` is set::
+
+                >>> from my import ut
+                >>> ut.posix_iso(0)
+                '1970-01-01T00:00:00+00:00'
+                >>> ut.posix_iso(0, z=True)
+                '1970-01-01T00:00:00Z'
+                >>> ut.posix_iso(1.5, z=True, timespec='milliseconds')
+                '1970-01-01T00:00:01.500Z'
+        """
+        text = cls.posix(val).isoformat(timespec=timespec)
+        return text.removesuffix('+00:00') + 'Z' if z else text
+
+    @classmethod
     def posix_since(cls, val: int | float | datetime | None = None) -> timedelta:
         """Calculate time elapsed since a given timestamp.
 
@@ -1466,6 +1498,37 @@ class SystemUtils(_UtilsBase):
         if isinstance(data, str):
             data = data.encode('utf-8')
         return hashlib.sha256(data).hexdigest()
+
+    @classmethod
+    def sha256_json(cls, value: Any, *, ensure_ascii: bool = True, newline: bool = False) -> str:
+        r"""Return the lowercase hex SHA-256 digest of a value's canonical JSON.
+
+        Note:
+            The digest is that of the UTF-8 bytes of `canonical_json()`, so equal values have the
+            same digest whatever their key order, and the options must match on both sides of a
+            comparison. Text and bytes are hashed by `sha256()`.
+
+        Args:
+            value: The JSON-native value, as for `canonical_json()`.
+            ensure_ascii: As for `canonical_json()`; True (default) hashes the `\uXXXX` escapes.
+            newline: As for `canonical_json()`; True hashes the text with its final line feed.
+        Returns:
+            The 64-character hex digest.
+        Raises:
+            ValueError: If the value holds `NaN` or an infinity.
+            TypeError: If the value holds something that is not JSON-native.
+        Examples:
+            Key order does not matter, and the digest is that of the text::
+
+                >>> from my import ut
+                >>> ut.sha256_json({'b': 2, 'a': 1}) == ut.sha256_json({'a': 1, 'b': 2})
+                True
+                >>> ut.sha256_json({'a': 1}) == ut.sha256('{"a":1}')
+                True
+                >>> ut.sha256_json({'a': 1}, newline=True) == ut.sha256('{"a":1}\n')
+                True
+        """
+        return cls.sha256(cls.canonical_json(value, ensure_ascii=ensure_ascii, newline=newline))
 
     # ---------
     # `4` SHELL

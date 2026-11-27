@@ -134,6 +134,75 @@ class TestEnvironment:
         result = env_instance.get('TEST_INTERPOLATION')
         assert result == expected
 
+    @pyt.mark.parametrize(
+        'environ, default, expected',
+        [
+            # Set, set but empty, and unset
+            ({'LIVE_KEY': 'plain'}, '', 'plain'),
+            ({'LIVE_KEY': ''}, 'fallback', ''),
+            ({}, '', ''),
+            ({}, 'fallback', 'fallback'),
+            # References expand against the live environment, bare or braced, and may nest
+            ({'LIVE_KEY': '$LIVE_BASE/x', 'LIVE_BASE': 'base'}, '', 'base/x'),
+            ({'LIVE_KEY': '${LIVE_BASE}_x', 'LIVE_BASE': 'base'}, '', 'base_x'),
+            (
+                {'LIVE_KEY': '$LIVE_MID/x', 'LIVE_MID': '$LIVE_BASE/m', 'LIVE_BASE': 'b'},
+                '',
+                'b/m/x',
+            ),
+            # A reference to an unset variable stays as written
+            ({'LIVE_KEY': '$LIVE_BASE/x'}, '', '$LIVE_BASE/x'),
+        ],
+    )
+    def test_live(
+        self,
+        env_instance: Environment,
+        patch: Patch,
+        environ: dict[str, str],
+        default: str,
+        expected: str,
+    ):
+        """Test the process environment is read, with defaults and interpolation."""
+        for key in ('LIVE_KEY', 'LIVE_BASE', 'LIVE_MID'):
+            patch.delenv(key, raising=False)
+        for key, value in environ.items():
+            patch.setenv(key, value)
+        assert env_instance.live('LIVE_KEY', default) == expected
+
+    @pyt.mark.parametrize(
+        'snapshot, steps',
+        [
+            # Never in the import-time copy: `get` cannot see it, `live` follows every change
+            (None, [('one', 'one'), ('two', 'two'), (None, '')]),
+            # In the copy: `get` keeps the copied value, `live` follows every change
+            ('old', [('old', 'old'), ('new', 'new'), (None, '')]),
+        ],
+    )
+    def test_live__skips_snapshot_and_cache(
+        self,
+        env_instance: Environment,
+        temp_env_var,
+        patch: Patch,
+        snapshot: str | None,
+        steps: list[tuple[str | None, str]],
+    ):
+        """Test `live` follows `os.environ` while `get` answers from its copy and cache."""
+        if snapshot is not None:
+            temp_env_var('LIVE_MOVING', snapshot)
+        for value, expected in steps:
+            if value is None:
+                patch.delenv('LIVE_MOVING', raising=False)
+            else:
+                patch.setenv('LIVE_MOVING', value)
+            assert env_instance.live('LIVE_MOVING') == expected
+            assert env_instance.get('LIVE_MOVING') == (snapshot or '')
+
+    def test_live__ignores_set(self, env_instance: Environment):
+        """Test a value stored with `set` is in the copy only, so `live` does not see it."""
+        env_instance.set('LIVE_STORED', 'value')
+        assert env_instance.get('LIVE_STORED') == 'value'
+        assert env_instance.live('LIVE_STORED') == ''
+
     def test_set(self, env_instance: Environment):
         """Test setting environment variables."""
         env_instance.set('NEW_VAR', 'test_value')

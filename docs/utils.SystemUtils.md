@@ -14,6 +14,10 @@
 ```
 
 ```{eval-rst}
+.. automethod:: my.utils.SystemUtils.SystemUtils.posix_iso
+```
+
+```{eval-rst}
 .. automethod:: my.utils.SystemUtils.SystemUtils.posix_since
 ```
 
@@ -153,6 +157,10 @@
 
 ```{eval-rst}
 .. automethod:: my.utils.SystemUtils.SystemUtils.sha256
+```
+
+```{eval-rst}
+.. automethod:: my.utils.SystemUtils.SystemUtils.sha256_json
 ```
 
 ## `V` Shell

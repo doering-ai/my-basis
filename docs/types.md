@@ -15,6 +15,7 @@ These types are designed to integrate seamlessly with Pydantic for validation an
 :maxdepth: 2
 types.Buffer
 types.Command
+types.models
 types.MyEnum
 types.Platform
 types.Predicate

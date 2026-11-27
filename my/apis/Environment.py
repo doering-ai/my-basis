@@ -3,6 +3,7 @@
 ############
 ### STANDARD
 from __future__ import annotations
+from collections.abc import Callable
 from typing import ClassVar
 from pathlib import Path
 import functools as ft
@@ -104,6 +105,48 @@ class Environment(pyd.BaseModel):
         if '$' in ret:
             ret = Environment.interpolate(ret)
         return ret
+
+    @staticmethod
+    def _live(key: str, default: str = '') -> str:
+        ret = os.environ.get(key, default)
+        if '$' in ret:
+            ret = Environment._expand(ret, Environment._live)
+        return ret
+
+    def live(self, key: str, default: str = '') -> str:
+        """Get an environment variable from the process environment as it is now.
+
+        Unlike `get()`, nothing is cached and nothing is read from the copy taken at import, so a
+        variable set or removed since then (by `os.environ`, or a test's `setenv` and `delenv`)
+        is seen at once.
+
+        Note:
+            Variables stored with `set()` live only in the interface's own copy, so `live()` does
+            not see them. A value with a `$VAR` or `${VAR}` reference is interpolated, as `get()`
+            does, against the live environment; read a secret that holds a literal `$` with
+            `os.environ` instead.
+
+        Args:
+            key: Environment variable name.
+            default: Value to return when the variable is unset.
+        Returns:
+            The variable's current value, with any `$VAR`/`${VAR}` references interpolated.
+        Examples:
+            A change to the process environment is seen at once, where `get()` keeps its answer::
+
+                >>> import os
+                >>> from my.apis import env
+                >>> os.environ['DEMO_LIVE'] = 'one'
+                >>> env.live('DEMO_LIVE')
+                'one'
+                >>> os.environ['DEMO_LIVE'] = 'two'
+                >>> env.live('DEMO_LIVE')
+                'two'
+                >>> del os.environ['DEMO_LIVE']
+                >>> env.live('DEMO_LIVE', 'gone')
+                'gone'
+        """
+        return Environment._live(key, default)
 
     def get(self, key: str, default: str = '') -> str:
         """Get an environment variable as a string, with optional default.
@@ -365,9 +408,13 @@ class Environment(pyd.BaseModel):
                 >>> env.interpolate('${DEMO_BASE}/data')
                 '/srv/app/data'
         """
+        return Environment._expand(val, Environment._get)
+
+    @staticmethod
+    def _expand(val: str, lookup: Callable[[str], str]) -> str:
         buf = Buffer.new(val)
         for match in Environment.RGXS.finditer('interpolation', buf):
-            if subval := Environment._get(match.at('name')):
+            if subval := lookup(match.at('name')):
                 buf.replace(match.span, subval)
         return str(buf)
 

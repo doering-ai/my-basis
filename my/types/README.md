@@ -13,8 +13,11 @@ These exports are available from the root `my` namespace; use the [project READM
 
 | Type               | Role                                                                                         |
 | ------------------ | -------------------------------------------------------------------------------------------- |
+| `ArbitraryModel`   | Pydantic model that accepts fields of any class.                                             |
 | `Buffer`           | Mutable text container with regex replacement, fenced regions, and paired-delimiter helpers. |
+| `ClosedModel`      | Frozen Pydantic model that rejects undeclared fields.                                        |
 | `Command`          | Pydantic command builder with assembly and synchronous or asynchronous execution support.    |
+| `FrozenModel`      | Pydantic model whose instances cannot change after construction.                             |
 | `MyEnum`           | Enum base with parsing, serialization, comparison, and flag-aware operations.                |
 | `Platform`         | `IntFlag` describing the local platform.                                                     |
 | `Predicate`        | Pydantic predicate structure with mapping operations and YAML conversion.                    |

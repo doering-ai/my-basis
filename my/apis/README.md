@@ -21,6 +21,7 @@ Names must be uppercase and may contain digits and underscores.
 The snapshot is cached, so changing `os.environ` later is not the same operation as changing `env`.
 Use `env.set()` (or assignment through the singleton) when a running process needs a new value; the setter clears the relevant cached conversions.
 `$VAR` and `${VAR}` references are interpolated when a value is read.
+`env.live()` reads the process environment as it is now, without the snapshot or the cache, for a variable that may change after import.
 
 </blockquote>
 
